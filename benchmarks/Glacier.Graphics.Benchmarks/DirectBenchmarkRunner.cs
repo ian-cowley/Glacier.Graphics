@@ -5,7 +5,9 @@ using System.Diagnostics;
 using Glacier.Graphics;
 using Glacier.Graphics.Codecs.Jpeg;
 using Glacier.Graphics.Codecs.Png;
+using Glacier.Graphics.Pdf;
 using Glacier.Graphics.Raster;
+using Glacier.Graphics.Text;
 using Glacier.Graphics.Vector;
 
 public static class DirectBenchmarkRunner
@@ -135,6 +137,60 @@ public static class DirectBenchmarkRunner
 
         Console.WriteLine($"  - AAN IDCT 8x8 Transform: {nsIdct:F1} ns/block ({1_000_000_000.0 / nsIdct / 1e6:F2} M blocks/sec)");
         Console.WriteLine($"  - YCbCr -> RGBA Convert:  {nsColor:F1} ns/block ({1_000_000_000.0 / nsColor / 1e6:F2} M blocks/sec)");
+
+        // 5. Pure C# Vector PDF 1.7 Generation
+        Console.WriteLine("\n[5] Pure C# Vector PDF 1.7 Generation (10-page Vector Report & Markdown):");
+        var pdfFont = new Font(12f, "Helvetica");
+        var pdfFill = new Paint(new Rgba32(0, 120, 215, 200), PaintStyle.Fill);
+        var pdfTextPaint = new Paint(Rgba32.Black);
+        var pdfRect = new VectorPath();
+        pdfRect.AddRect(50, 100, 480, 60);
+        const string sampleMarkdown = "# Glacier Graphics Report\n\n- Pure managed PDF 1.7 stream\n- Flate compression and **bold** / _italic_ / `code` spans\n\nSummary paragraph generated directly from Markdown input.\n";
+
+        // Warmup
+        for (int w = 0; w < 5; w++)
+        {
+            using var warmDoc = new PdfDocument();
+            for (int p = 0; p < 10; p++)
+            {
+                var page = warmDoc.AddPage(595.28f, 841.89f);
+                using var canvas = new PdfGraphicsCanvas(warmDoc, page);
+                canvas.FillPath(pdfRect, pdfFill);
+                canvas.DrawText("Glacier.Graphics Vector PDF Benchmark", 60, 760, pdfFont, pdfTextPaint);
+            }
+            _ = warmDoc.Save();
+            _ = TinyPdfCreate.Markdown(sampleMarkdown);
+        }
+
+        const int pdfIters = 100;
+        int pdfByteLen = 0;
+        var swPdfDoc = Stopwatch.StartNew();
+        for (int it = 0; it < pdfIters; it++)
+        {
+            using var doc = new PdfDocument();
+            for (int p = 0; p < 10; p++)
+            {
+                var page = doc.AddPage(595.28f, 841.89f);
+                using var canvas = new PdfGraphicsCanvas(doc, page);
+                canvas.FillPath(pdfRect, pdfFill);
+                canvas.DrawText("Glacier.Graphics Vector PDF Benchmark", 60, 760, pdfFont, pdfTextPaint);
+            }
+            pdfByteLen = doc.Save().Length;
+        }
+        swPdfDoc.Stop();
+        double msPdfDoc = swPdfDoc.Elapsed.TotalMilliseconds / pdfIters;
+
+        int mdByteLen = 0;
+        var swPdfMd = Stopwatch.StartNew();
+        for (int it = 0; it < pdfIters; it++)
+        {
+            mdByteLen = TinyPdfCreate.Markdown(sampleMarkdown).Length;
+        }
+        swPdfMd.Stop();
+        double msPdfMd = swPdfMd.Elapsed.TotalMilliseconds / pdfIters;
+
+        Console.WriteLine($"  - PdfDocument (10 pages):   {msPdfDoc:F3} ms/doc ({1000.0 / msPdfDoc:F1} docs/sec, {pdfByteLen / 1024.0:F2} KB)");
+        Console.WriteLine($"  - TinyPdfCreate.Markdown:   {msPdfMd:F3} ms/doc ({1000.0 / msPdfMd:F1} docs/sec, {mdByteLen / 1024.0:F2} KB)");
 
         Console.WriteLine("================================================================================");
         Console.WriteLine("           ALL GRAPHICS BENCHMARKS COMPLETED SUCCESSFULLY                       ");
