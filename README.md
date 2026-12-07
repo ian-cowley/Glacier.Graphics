@@ -104,6 +104,7 @@ Measured in Release on Windows 11 with .NET 10.0.15 and an AMD Ryzen AI 9 HX 370
 - [User Manual](docs/manual.md) — Complete guide to canvases, vector paths, rasterizers, codecs, fonts, and PDF generation
 - [Architecture](docs/architecture.md) — Internal pipelines, SIMD vectorization, framebuffer layout, and PDF binary serialization
 - [Benchmarks](docs/benchmarks.md) — Reproducible Release measurements and BenchmarkDotNet options
+- [Changelog](CHANGELOG.md) — Release history from `v1.0.0` through `v1.2.2`
 
 ## License & Credits
 
