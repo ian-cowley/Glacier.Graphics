@@ -4,11 +4,12 @@
 
 [![Tests](https://img.shields.io/badge/tests-80%2F80%20passing-brightgreen.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20%7C%20iOS-blue.svg)]()
-[![.NET](https://img.shields.io/badge/.NET-10.0-purple.svg)]()
+[![.NET 10+](https://img.shields.io/badge/.NET-10%2B-512bd4.svg)](https://dotnet.microsoft.com/)
 [![Native AOT](https://img.shields.io/badge/Native%20AOT-Compatible-brightgreen.svg)](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-0891b2.svg)](LICENSE)
+[![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
 
-`Glacier.Graphics` is a pure managed C# 2D graphics library for .NET 10. It gives .NET developers vector path rendering, anti-aliased software rasterization, TrueType font loading, PNG/JPEG codecs, and PDF 1.7 document export without bundling native C++ binaries.
+`Glacier.Graphics` is a pure managed C# 2D graphics library for .NET 10+. It gives .NET developers vector path rendering, anti-aliased software rasterization, TrueType font loading, PNG/JPEG codecs, and PDF 1.7 document export without bundling native C++ binaries.
 
 Instead of shipping platform-specific shared libraries (`libSkiaSharp`, FreeType, `libpng`, or `libjpeg-turbo`) or paying P/Invoke marshalling overhead on every draw call, your application links one Native AOT-compatible managed assembly that accelerates curve math, filtering, and pixel compositing directly with .NET SIMD intrinsics.
 
