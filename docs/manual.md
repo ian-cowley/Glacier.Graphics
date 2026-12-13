@@ -181,6 +181,18 @@ If you construct `new Font(size: 16f, familyName: "Sans-Serif")` without a `True
 - `LcdGlyphRasterizer.Rasterize(glyphPath, scale, fractionalX, rule)` quantizes horizontal subpixel shifts in `1/4`-pixel bins, supersamples `3x` horizontally, applies a 5-tap FIR filter, and applies gamma `2.2` correction to produce an `LcdGlyphBitmap`.
 - `GlyphAtlas` packs the R8 luminance channel into shelves inside a dynamic buffer (default `2048x2048`) keyed by `(Typeface, FamilyName, Size, Bold, Italic, GlyphIndex, SubpixelBin)` with LRU eviction and hot-glyph compaction on capacity pressure. `CpuGraphicsCanvas.DrawText` composites this R8 coverage buffer onto the target `LinearFramebuffer`.
 
+### Web Font Containers (`WoffDecoder`) and Adobe Glyph List (`AdobeGlyphList`)
+
+`WoffDecoder` decodes WOFF 1.0 (zlib), WOFF 2.0 (Brotli plus transformed `glyf`/`loca` and `hmtx` reconstruction), and bare CFF font streams into standard SFNT bytes ready for `TrueTypeFont`:
+
+```csharp
+byte[] rawContainer = File.ReadAllBytes("Inter-Regular.woff2");
+byte[] sfntBytes = WoffDecoder.NormalizeToSfnt(rawContainer);
+var typeface = new TrueTypeFont(sfntBytes);
+```
+
+`WoffDecoder.EncodeWoff1(sfntBytes)` also packs raw SFNT fonts into WOFF 1.0 containers. `AdobeGlyphList.TryResolve(name, out string unicode)` (and `AdobeGlyphList.ResolveGlyphName(name)`) maps standard PostScript names, ligatures (`f_i`), variant suffixes (`A.sc`), and `uniXXXX` / `uXXXXX` codes into Unicode text.
+
 ---
 
 ## 6. Vector PDF 1.7 and Markdown Export (`Glacier.Graphics.Pdf`)

@@ -66,7 +66,7 @@ File.WriteAllBytes("report.pdf", doc.Save());
 | **Unified Canvas (`IGraphicsCanvas`)** | `CpuGraphicsCanvas` (RGBA32/BGRA32) and `PdfGraphicsCanvas` (PDF 1.7) | Share one drawing path across bitmaps and resolution-independent PDFs |
 | **Vector Paths & Clipping** | `VectorPath` (`MoveTo`, `LineTo`, `QuadTo`, `CubicTo`), stroke joins/caps, dashes | Sutherland-Hodgman polygon clipping and AVX-512 FMA curve evaluation |
 | **Software Rasterizers** | `CpuRasterizer` (SIMD scanline) and `TileComputeRasterizer` (`16x16` tiles) | `NonZero` and `EvenOdd` winding rules with multi-core scaling |
-| **Fonts & Image Codecs** | `.ttf` SFNT parser, `LcdGlyphRasterizer`, LRU `GlyphAtlas`, PNG/JPEG codecs | Pure managed AOT codecs with CRC-32 checks and scalar fallbacks |
+| **Fonts & Image Codecs** | `.ttf` SFNT parser, `WoffDecoder` (WOFF 1.0/2.0, bare CFF), `AdobeGlyphList`, `LcdGlyphRasterizer`, LRU `GlyphAtlas`, PNG/JPEG codecs | Pure managed AOT codecs with CRC-32 checks and scalar fallbacks |
 
 ## Benchmarks
 
@@ -84,13 +84,14 @@ Measured in Release on Windows 11 (`.NET 10.0.15`, `AMD Ryzen AI 9 HX 370`):
 - [Tutorial 01: Getting Started](docs/tutorials/01_getting_started.md) — create your first vector scene and export PNG and PDF outputs
 - [User Manual](docs/manual.md) — canvases, `VectorPath`, rasterizers, PNG/JPEG codecs, fonts, and PDF generation
 - [Architecture](docs/architecture.md) — internal pipelines, SIMD vectorization, framebuffer layout, and PDF serialization
-- [Benchmarks](docs/benchmarks.md) and [Changelog](CHANGELOG.md) — BenchmarkDotNet reproduction and release history (`v1.0.0`–`v1.2.2`)
+- [Benchmarks](docs/benchmarks.md) and [Changelog](CHANGELOG.md) — BenchmarkDotNet reproduction and release history (`v1.0.0`–`v1.3.0`)
 
 ## Part of the Glacier Ecosystem
 
 `Glacier.Graphics` is the foundational 2D rendering and export layer across the [Glacier Ecosystem](https://github.com/ian-cowley/Glacier.Ecosystem):
 
 - [Glacier.Plot](https://github.com/ian-cowley/Glacier.Plot) — scientific and statistical charting built directly on `CpuGraphicsCanvas`
+- [Glacier.Pdf](https://github.com/ian-cowley/Glacier.Pdf) — PDF reader, text extraction, and corrupt-`/ToUnicode` visual glyph recovery built on `Glacier.Graphics`
 - [Glacier.Desktop](https://github.com/ian-cowley/Glacier.Desktop) — retained-mode desktop UI engine presenting `LinearFramebuffer` surfaces
 - [Glacier.Game](https://github.com/ian-cowley/Glacier.Game) — 2D/3D ECS engine using `Glacier.Graphics` sprite batching and fonts
 - [Glacier.Mobile](https://github.com/ian-cowley/Glacier.Mobile) — embeds `CpuGraphicsCanvas` inside cached `PlotView` framebuffers

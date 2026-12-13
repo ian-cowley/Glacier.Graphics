@@ -2,6 +2,12 @@
 
 All notable changes to `Glacier.Graphics` are documented here.
 
+## v1.3.0 (2026-12-13)
+
+- Added pure-managed font container normalization and encoding (`WoffDecoder.NormalizeToSfnt`, `EncodeWoff1`, `DecodeWoff1`, `DecodeWoff2` with transformed `glyf`/`loca` and `hmtx` reconstruction, and `WrapBareCffAsOpenType`).
+- Added PostScript / Adobe Glyph List Unicode name resolution (`AdobeGlyphList.TryResolve` and `ResolveGlyphName`), supporting standard AGL entries, ligatures, variant suffixes, and `uniXXXX` / `uXXXXX` sequences.
+- Added unit tests in `WoffAndAdobeGlyphListTests`.
+
 ## v1.2.2 (2026-11-28)
 
 - Applied adversarial review hardening across PDF, codecs, rasterizers, text, and vector geometry (`Pdf17Writer`, `PooledBufferWriter` / `PooledBufferStream`, `ColorBlend`, `JpegAanIdct`, `PngFilters`, `CpuRasterizer`, `TileComputeRasterizer`, `GlyphAtlas`, `TrueTypeFont`, `LineStroker`, `PolygonClipper`, `LinearFramebuffer`).
