@@ -5,8 +5,11 @@ using System.Diagnostics;
 using Glacier.Graphics;
 using Glacier.Graphics.Codecs.Jpeg;
 using Glacier.Graphics.Codecs.Png;
+using Glacier.Graphics.Codecs.Webp;
+using Glacier.Graphics.Compute;
 using Glacier.Graphics.Pdf;
 using Glacier.Graphics.Raster;
+using Glacier.Graphics.Svg;
 using Glacier.Graphics.Text;
 using Glacier.Graphics.Vector;
 
@@ -191,6 +194,70 @@ public static class DirectBenchmarkRunner
 
         Console.WriteLine($"  - PdfDocument (10 pages):   {msPdfDoc:F3} ms/doc ({1000.0 / msPdfDoc:F1} docs/sec, {pdfByteLen / 1024.0:F2} KB)");
         Console.WriteLine($"  - TinyPdfCreate.Markdown:   {msPdfMd:F3} ms/doc ({1000.0 / msPdfMd:F1} docs/sec, {mdByteLen / 1024.0:F2} KB)");
+
+        // 6. v2.0.0 Codecs, GPU Bridge & SVG Benchmarks
+        Console.WriteLine("\n[6] v2.0.0 Codecs, Tile-Compute Bridge & SVG Export (512x512 / 800x600):");
+        byte[] encodedJpeg = JpegEncoder.Encode(pngFb, quality: 85, JpegSubsampling.YCbCr420);
+        const int codecIters = 20;
+        var swJpegEnc = Stopwatch.StartNew();
+        for (int it = 0; it < codecIters; it++)
+            _ = JpegEncoder.Encode(pngFb, quality: 85, JpegSubsampling.YCbCr420);
+        swJpegEnc.Stop();
+        double msJpegEnc = swJpegEnc.Elapsed.TotalMilliseconds / codecIters;
+
+        var swJpegDec = Stopwatch.StartNew();
+        for (int it = 0; it < codecIters; it++)
+        {
+            using var jfb = JpegDecoder.Decode(encodedJpeg.AsMemory());
+        }
+        swJpegDec.Stop();
+        double msJpegDec = swJpegDec.Elapsed.TotalMilliseconds / codecIters;
+
+        byte[] encodedWebp = WebpEncoder.EncodeLossless(pngFb, WebpEncodeOptions.Fast);
+        var swWebpEnc = Stopwatch.StartNew();
+        for (int it = 0; it < codecIters; it++)
+            _ = WebpEncoder.EncodeLossless(pngFb, WebpEncodeOptions.Fast);
+        swWebpEnc.Stop();
+        double msWebpEnc = swWebpEnc.Elapsed.TotalMilliseconds / codecIters;
+
+        var swWebpDec = Stopwatch.StartNew();
+        for (int it = 0; it < codecIters; it++)
+        {
+            using var wfb = WebpDecoder.Decode(encodedWebp.AsMemory());
+        }
+        swWebpDec.Stop();
+        double msWebpDec = swWebpDec.Elapsed.TotalMilliseconds / codecIters;
+
+        var gpuBridge = new GpuTileComputeRasterizer();
+        var cmdBuf = new VectorCommandBuffer();
+        cmdBuf.RecordFillPath(path, Rgba32.Blue);
+        gpuBridge.Execute(cmdBuf, fb);
+
+        var swGpuBridge = Stopwatch.StartNew();
+        for (int it = 0; it < rasterIters; it++)
+            gpuBridge.Execute(cmdBuf, fb);
+        swGpuBridge.Stop();
+        double msGpuBridge = swGpuBridge.Elapsed.TotalMilliseconds / rasterIters;
+
+        var swSvg = Stopwatch.StartNew();
+        int svgBytes = 0;
+        for (int it = 0; it < 200; it++)
+        {
+            using var svg = new SvgGraphicsCanvas(800, 600);
+            svg.Clear(Rgba32.White);
+            svg.FillPath(path, pdfFill);
+            svg.DrawText("Glacier.Graphics v2.0.0", 60, 120, pdfFont, pdfTextPaint);
+            svgBytes = svg.ToUtf8Bytes().Length;
+        }
+        swSvg.Stop();
+        double msSvg = swSvg.Elapsed.TotalMilliseconds / 200;
+
+        Console.WriteLine($"  - JpegEncoder (512x512 Q85): {msJpegEnc:F2} ms/frame ({encodedJpeg.Length / 1024.0:F1} KB)");
+        Console.WriteLine($"  - JpegDecoder (512x512):     {msJpegDec:F2} ms/frame ({1000.0 / msJpegDec:F1} FPS)");
+        Console.WriteLine($"  - WebpEncoder VP8L (Fast):   {msWebpEnc:F2} ms/frame ({encodedWebp.Length / 1024.0:F1} KB)");
+        Console.WriteLine($"  - WebpDecoder VP8L:          {msWebpDec:F2} ms/frame ({1000.0 / msWebpDec:F1} FPS)");
+        Console.WriteLine($"  - GpuTileComputeRasterizer:  {msGpuBridge:F3} ms/frame ({1000.0 / msGpuBridge:F1} FPS, {gpuBridge.Backend.BackendName})");
+        Console.WriteLine($"  - SvgGraphicsCanvas (800x600): {msSvg:F3} ms/doc ({svgBytes} bytes)");
 
         Console.WriteLine("================================================================================");
         Console.WriteLine("           ALL GRAPHICS BENCHMARKS COMPLETED SUCCESSFULLY                       ");

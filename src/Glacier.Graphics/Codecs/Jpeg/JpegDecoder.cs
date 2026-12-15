@@ -41,6 +41,29 @@ public static class JpegDecoder
         return Decode(jpegData.AsMemory());
     }
 
+    public static LinearFramebuffer Decode(ReadOnlySpan<byte> jpegData)
+    {
+        return Decode(jpegData.ToArray().AsMemory());
+    }
+
+    public static LinearFramebuffer Decode(System.IO.Stream stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        if (stream is System.IO.MemoryStream ms && ms.TryGetBuffer(out ArraySegment<byte> seg))
+        {
+            int pos = (int)ms.Position;
+            return Decode(new ReadOnlyMemory<byte>(seg.Array, seg.Offset + pos, seg.Count - pos));
+        }
+
+        using var copy = new System.IO.MemoryStream();
+        stream.CopyTo(copy);
+        if (copy.TryGetBuffer(out ArraySegment<byte> copiedSeg))
+        {
+            return Decode(new ReadOnlyMemory<byte>(copiedSeg.Array, copiedSeg.Offset, (int)copy.Length));
+        }
+        return Decode(copy.ToArray().AsMemory());
+    }
+
     public static LinearFramebuffer Decode(ReadOnlyMemory<byte> jpegData)
     {
         var span = jpegData.Span;

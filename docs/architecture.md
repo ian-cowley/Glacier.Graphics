@@ -2,63 +2,63 @@
 
 ![Glacier.Graphics Architecture](../assets/architecture.jpg)
 
-`Glacier.Graphics` separates drawing state from target backends under `IGraphicsCanvas` while sharing vectorized curve flattening, outline stroking, TrueType parsing, software rasterization, and pooled-buffer PDF serialization across subsystems.
+`Glacier.Graphics` separates drawing state from target backends under `IGraphicsCanvas` while sharing vectorized curve flattening, outline stroking, TrueType/OpenType shaping, software & tile-compute rasterization, image codecs, and pooled-buffer SVG/PDF serialization across subsystems.
 
 ## Subsystem Topology
 
 ```
-                                 IGraphicsCanvas
-            ┌───────────────────────────┴───────────────────────────┐
-            ▼                                                       ▼
-   CpuGraphicsCanvas                                       PdfGraphicsCanvas
-  ┌─────────────────┐                                     ┌─────────────────┐
-  │ LinearFramebuffer│◄── CpuRasterizer (SIMD bands)     │ PdfDocument     │
-  │ (NativeMemory)  │◄── TileComputeRasterizer (16x16)   │ PdfPage         │
-  │ GlyphAtlas (R8) │◄── LcdGlyphRasterizer               │ Pdf17Writer     │
-  └────────┬────────┘                                     └────────┬────────┘
-           │                                                       │
-           ▼                                                       │
-   Codecs (PngEncoder / PngDecoder / JpegDecoder)                  │
-           ▲                                                       ▼
-           └────────────── VectorPath · BezierKernels · TrueTypeFont ───────┘
+                                       IGraphicsCanvas
+            ┌──────────────────────────────┼────────────────────────────────┐
+            ▼                              ▼                                ▼
+   CpuGraphicsCanvas              SvgGraphicsCanvas                PdfGraphicsCanvas
+  ┌─────────────────┐            ┌─────────────────┐              ┌─────────────────┐
+  │ LinearFramebuffer│◄── CpuRasterizer (SIMD)     │              │ PdfDocument     │
+  │ (NativeMemory)  │◄── TileComputeRasterizer     │              │ PdfPage         │
+  │                 │◄── GpuTileComputeRasterizer  │              │ Pdf17Writer     │
+  │                 │    (VectorCommandBuffer +    │              │                 │
+  │                 │     IGpuVectorRasterizerBackend)            │                 │
+  │ GlyphAtlas (R8) │◄── LcdGlyphRasterizer        │              │                 │
+  └────────┬────────┘            └────────┬────────┘              └────────┬────────┘
+           │                              │                                │
+           ▼                              ▼                                ▼
+   Codecs (PngEncoder/Decoder · JpegEncoder/Decoder · WebpEncoder/Decoder) │
+           ▲                                                               ▼
+           └───── VectorPath · BezierKernels · TrueTypeFont · OpenTypeShaper ───────┘
 ```
 
 ## 1. Vector Geometry (`Glacier.Graphics.Vector`)
 
-- **`BezierKernels`**: Evaluates quadratic and cubic Bézier polynomials in parallel batches over `ReadOnlySpan<float>` parameter arrays `t`. When `Vector512.IsHardwareAccelerated` and hardware AVX-512F (`Vector512<float>`) are available, cubic curves process 16 points per iteration (`t * (3*p1 + ...)` via FMA/Horner form); when AVX2 is available, `Vector256<float>` processes 8 points per iteration; otherwise scalar code executes cleanly.
+- **`BezierKernels`**: Evaluates quadratic and cubic Bézier polynomials in parallel batches over `ReadOnlySpan<float>` parameter arrays `t`. When `Vector512.IsHardwareAccelerated` and hardware AVX-512F (`Vector512<float>`) are available, cubic curves process 16 points per iteration; when AVX2 is available, `Vector256<float>` processes 8 points per iteration; otherwise scalar code executes cleanly.
 - **`VectorPath.Flatten`**: Computes adaptive segment counts from second-difference control-point curvature bounds (clamped `1..256`), fills `stackalloc` `t` spans, and calls `BezierKernels.EvaluateQuadratic` / `EvaluateCubic`.
 - **`LineStroker`**: Uses `[ThreadStatic]` scratch lists (`LeftOrOuter`, `RightOrInner`, `DashSegment`) so repeat strokes avoid per-contour list allocations. Closed contours emit counter-wound inner contours so fill rules preserve hollow interiors.
 - **`PolygonClipper`**: Implements Sutherland-Hodgman edge clipping backed by `stackalloc` up to 256 vertices and `ArrayPool<PointF>.Shared` above that threshold.
 
-## 2. Rasterizers & Unmanaged Framebuffer (`Glacier.Graphics.Raster`)
+## 2. Rasterizers, Unmanaged Framebuffer & Compute Bridge (`Glacier.Graphics.Raster`, `Glacier.Graphics.Compute`)
 
 - **`LinearFramebuffer`**: Owns a raw `byte*` allocation obtained via `NativeMemory.AllocZeroed` (or wraps an external pointer + byte stride). Row spans (`GetRowSpan(y)`) map directly over `Rgba32` or `Bgra32` without GC pinning.
-- **`CpuRasterizer`**:
-  - Divides the clip region vertically into 32-scanline bands and processes bands via `Parallel.For`.
-  - Accumulates signed horizontal winding/area coverage deltas (`AnalyticalCoverage.AccumulateSegment`) per scanline in `stackalloc` (or pooled) float arrays.
-  - Computes running prefix sums with `Vector512<float>` / `Vector256<float>` shuffle masks and composites onto `LinearFramebuffer` using straight-alpha Porter-Duff `SRC_OVER` blending (`ColorBlend`).
-- **`TileComputeRasterizer`**:
-  - Executes a 3-stage parallel pipeline on `16x16` pixel tiles using flat pooled arrays (`ArrayPool<T>.Shared`) rather than per-tile lists:
-    1. **Binning**: Counts and scatters clipped path segments into per-tile slices plus left-of-tile backdrop segments for horizontal ray winding.
-    2. **Coarse Classification**: Marks tiles `Empty` (0 winding, 0 segments), `Full` (non-zero left winding, 0 crossing segments), or `Complex`.
-    3. **Fine Evaluation**: Shades `Full` tiles directly and integrates analytical trapezoidal coverage on `Complex` tiles.
-  - Note: Despite the name, `TileComputeRasterizer` runs entirely on the CPU via `Parallel.For` and does not dispatch GPU compute shaders.
+- **`CpuRasterizer`**: Divides the clip region vertically into 32-scanline bands processed via `Parallel.For`, computing running prefix sums with `Vector512<float>` / `Vector256<float>` shuffle masks and straight-alpha Porter-Duff `SRC_OVER` compositing (`ColorBlend`).
+- **`TileComputeRasterizer`**: Bins path segments into `16x16` pixel tiles across CPU cores via `Parallel.For`, classifies tiles (`Empty`, `Full`, `Complex` with left-backdrop winding), and integrates signed trapezoidal coverage.
+- **`VectorCommandBuffer` & `GpuTileComputeRasterizer`**:
+  - Encodes `Clear`, `FillPath`, and `StrokePath` operations into flat GPU-aligned structs (`PathSegmentGpu` 32B, `VectorDrawCommandGpu` 48B, `TileWorkItemGpu` 32B, `TileComputeDispatchDescriptor` 32B) and CSR tile index buffers (`TileDispatchBatch`).
+  - `VectorRasterizerShaders` provides WGSL compute kernels and `SpirvModuleBuilder`-assembled SPIR-V 1.3 binary modules (`stage1_bin`, `stage2_classify`, `stage3_evaluate`).
+  - `IGpuVectorRasterizerBackend` lets external GPU drivers execute batches without adding package dependencies to core `Glacier.Graphics`. `CpuTileComputeBackend` serves as the default multi-core CPU implementation (`IsHardwareAccelerated => false`), and explicit hardware backend exceptions propagate directly without masking failures.
 
-## 3. Text & Fonts (`Glacier.Graphics.Text`)
+## 3. Text, Fonts & OpenType Shaping (`Glacier.Graphics.Text`)
 
-- **`TrueTypeFont`**: Indexes SFNT directory tags over an in-memory `byte[]` container using big-endian `BinaryPrimitives`. Reads `head`, `maxp`, `hhea`, `hmtx`, `loca` (short and long offsets), `glyf` (simple quadratic contours with off-curve midpoint synthesis plus recursive composite transforms capped at depth 10), and `cmap` formats 4 and 12.
-- **`LcdGlyphRasterizer` & `GlyphAtlas`**: Rasterizes each glyph at `3x` horizontal resolution for 1/4-pixel horizontal subpixel phases (`SubpixelBin` `0..3`), applies a 5-tap FIR filter and sRGB gamma `2.2` LUT, and stores the green luminance channel in an R8 shelf-packed `GlyphAtlas` keyed by a value record struct with LRU eviction/compaction.
+- **`TrueTypeFont` & `WoffDecoder`**: Parses SFNT tables (`head`, `maxp`, `hhea`, `hmtx`, `loca`, `glyf`, `cmap` 4/12, `kern`, `GPOS`, `GSUB`) directly over `ReadOnlyMemory<byte>` zero-copy backing storage or `byte[]`. `WoffDecoder` normalizes WOFF 1.0, WOFF 2.0, and bare CFF containers into SFNT bytes, and `AdobeGlyphList` maps PostScript glyph names to Unicode.
+- **`OpenTypeShaper`**: Applies `GSUB` (Lookups 1, 4, 7 for single & ligature substitutions), `GPOS` (Lookups 1, 2, 9 for single & pair adjustments across Formats 1 and 2), and `kern` Format 0 binary-searched pair kerning into `ShapedRun` / `ShapedGlyph`.
+- **`LcdGlyphRasterizer` & `GlyphAtlas`**: Rasterizes glyphs at `3x` horizontal supersampling for 1/4-pixel subpixel phases, applies a 5-tap FIR filter and sRGB gamma `2.2` LUT, and caches R8 luminance coverage in an LRU shelf-packed `GlyphAtlas`.
 
-## 4. Codecs (`Glacier.Graphics.Codecs`)
+## 4. Image Codecs (`Glacier.Graphics.Codecs`)
 
-- **PNG (`PngEncoder` / `PngDecoder`)**: `PngFilters` vectorizes `Sub`, `Up`, `Average`, and `Paeth` row filter encoding and `Sub`/`Up` decoding over 4-byte RGBA rows. `PngDecoder` verifies chunk CRC-32 checksums and enforces pixel (`128M`) and byte (`512 MB`) caps while decompressing `IDAT` ZLIB payloads.
-- **JPEG (`JpegDecoder`)**: Parses baseline markers (`SOF0`, `DQT`, `DHT`, `DRI`/`RST`, `SOS`), decodes 8x8 DCT blocks with `Vector256<float>` AAN IDCT (`JpegAanIdct`), upsamples `4:4:4`, `4:2:2`, `4:4:0`, and `4:2:0` chroma planes bilinearly, and converts YCbCr to `Rgba32` via SIMD intrinsics (`JpegColorTransform`).
+- **PNG (`PngEncoder` / `PngDecoder`)**: Full RFC 2083 support across color types `0` (Grayscale), `2` (RGB), `3` (Indexed `PLTE` + `tRNS`), `4` (Grayscale+Alpha), and `6` (RGBA), bit depths `1, 2, 4, 8, 16`, Adam7 interlacing, adaptive minimum-SAD filter selection, vectorized `PngFilters`, CRC-32 validation, and `ReadOnlyMemory<byte>` / `Stream` / `ReadOnlySpan2D<Rgba32>` paths.
+- **JPEG (`JpegEncoder` / `JpegDecoder`)**: Baseline DCT encoder and decoder with `4:4:4`, `4:2:2`, `4:4:0`, and `4:2:0` chroma sampling, SIMD `JpegColorTransform`, `Vector256<float>` AAN 8x8 forward/inverse DCT (`JpegAanFdct` / `JpegAanIdct`), Annex K quantization and Huffman tables, DRI/RST restart intervals, and zero-copy `ReadOnlyMemory<byte>` decode.
+- **Lossless WebP (`WebpEncoder` / `WebpDecoder`)**: RIFF/`WEBP`/`VP8L` lossless codec supporting Predictor (`0..13`), Cross-Color, Subtract-Green, and Color-Indexing (`1/2/4/8`-bit palette packing) transforms, LZ77 backward references with 2D distance map, color cache (`1..11` bits), and canonical prefix codes.
 
-## 5. PDF 1.7 Pipeline (`Glacier.Graphics.Pdf`)
+## 5. SVG & PDF 1.7 Export (`Glacier.Graphics.Svg`, `Glacier.Graphics.Pdf`)
 
-- **`PooledBufferWriter` & `Pdf17Writer`**: Streams Latin-1 PDF operators, ASCII headers, compact numbers (`Utf8Formatter`), and 64-bit xref tables into `ArrayPool<byte>` chunks without intermediate string concatenation.
-- **`PdfDocument` / `PdfGraphicsCanvas`**: Compresses page content streams with `ZLibStream` (`/FlateDecode`), writes inline RGB images using `ASCIIHexDecode` (`/AHx` avoids `EI` token collisions in binary streams), registers per-page alpha blend dictionaries (`/ExtGState`), and embeds Standard 14 `/Helvetica` or full raw `.ttf` streams (`/FontFile2`).
-- **`TinyPdfCreate` / `PdfBuilder`**: Shares `PooledBufferWriter` and `Pdf17Writer` to build fluent pages, URI link annotations, JPEG `/DCTDecode` XObjects, and word-wrapped Markdown PDFs.
+- **`SvgGraphicsCanvas`**: Implements `IGraphicsCanvas` to emit SVG 1.1/2.0 documents (`<path>`, `<text>` or outlined glyph `<path>`s, base64 PNG `<image>`, `<clipPath>` definitions, and `<g>` state stacks).
+- **`PdfDocument` / `PdfGraphicsCanvas` / `TinyPdfCreate`**: Streams PDF 1.7 operators, Flate-compressed content streams (`/FlateDecode`), `/AHx` inline RGB images, `/ExtGState` alpha transparency, embedded TrueType `/FontFile2` streams, and Markdown PDFs via `PooledBufferWriter` and `Pdf17Writer`.
 
 ### Credits
 

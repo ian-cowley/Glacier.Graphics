@@ -154,6 +154,81 @@ public sealed class CpuGraphicsCanvas : IGraphicsCanvas
         }
     }
 
+    /// <summary>
+    /// Draws OpenType-shaped text using <see cref="OpenTypeShaper"/> (<c>kern</c>/<c>GPOS</c>/<c>GSUB</c>).
+    /// </summary>
+    public void DrawShapedText(
+        ReadOnlySpan<char> text,
+        float x,
+        float y,
+        in Font font,
+        in Paint paint,
+        OpenTypeFeatures features = OpenTypeFeatures.Standard)
+    {
+        if (text.IsEmpty || paint.Color.A == 0) return;
+        if (!(_currentState.Clip.Width > 0f && _currentState.Clip.Height > 0f)) return;
+
+        var face = font.EffectiveTypeface;
+        if (face == null)
+        {
+            DrawText(text, x, y, in font, in paint);
+            return;
+        }
+
+        ShapedRun run = OpenTypeShaper.Shape(face, text, font.Size, features);
+        float scale = face.UnitsPerEm > 0 ? font.Size / face.UnitsPerEm : font.Size / 1000f;
+        float curX = x;
+        float curY = y;
+
+        for (int i = 0; i < run.Glyphs.Count; i++)
+        {
+            ShapedGlyph sg = run.Glyphs[i];
+            float gxPos = curX + sg.OffsetX * scale;
+            float gyPos = curY - sg.OffsetY * scale;
+            float fracX = gxPos - MathF.Floor(gxPos);
+
+            AtlasGlyph glyph = _atlas.GetOrAdd(font, sg.GlyphId, fracX);
+            if (glyph.Rect.Width > 0 && glyph.Rect.Height > 0)
+            {
+                int dstX = (int)MathF.Round(gxPos + glyph.BearingX);
+                int dstY = (int)MathF.Round(gyPos + glyph.BearingY);
+                int gWidth = (int)glyph.Rect.Width;
+                int gHeight = (int)glyph.Rect.Height;
+                int srcX = (int)glyph.Rect.X;
+                int srcY = (int)glyph.Rect.Y;
+
+                ReadOnlySpan<byte> atlasPixels = _atlas.Pixels;
+                int atlasWidth = _atlas.Width;
+
+                for (int gy = 0; gy < gHeight; gy++)
+                {
+                    int py = dstY + gy;
+                    if (py < 0 || py < _currentState.Clip.Top || py >= _currentState.Clip.Bottom || py >= _framebuffer.Height)
+                        continue;
+
+                    var row = _framebuffer.GetRowSpan(py);
+                    int atlasRow = (srcY + gy) * atlasWidth + srcX;
+
+                    for (int gx = 0; gx < gWidth; gx++)
+                    {
+                        int px = dstX + gx;
+                        if (px < 0 || px < _currentState.Clip.Left || px >= _currentState.Clip.Right || px >= _framebuffer.Width)
+                            continue;
+
+                        byte coverage = atlasPixels[atlasRow + gx];
+                        if (coverage > 0)
+                        {
+                            ColorBlend.BlendPixel(ref row[px], paint.Color, coverage / 255.0f);
+                        }
+                    }
+                }
+            }
+
+            curX += sg.AdvanceX * scale;
+            curY -= sg.AdvanceY * scale;
+        }
+    }
+
     public void DrawImage(in ReadOnlySpan2D<Rgba32> image, float x, float y, float width, float height)
     {
         if (image.Width <= 0 || image.Height <= 0 || width <= 0f || height <= 0f) return;
