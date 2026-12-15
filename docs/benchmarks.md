@@ -18,7 +18,7 @@ All benchmarks below were executed in Release configuration on this machine with
 Run the direct verification suite (default entrypoint):
 
 ```bash
-dotnet run --project benchmarks/Glacier.Graphics.Benchmarks/Glacier.Graphics.Benchmarks.csproj -c Release
+dotnet run --project benchmarks/Glacier.Graphics.Benchmarks/Glacier.Graphics.Benchmarks.csproj -c Release -p:NuGetAudit=false
 ```
 
 Run BenchmarkDotNet suites (`BezierBenchmarks`, `RasterizerBenchmarks`, `PngCodecBenchmarks`, `JpegBenchmarks`):
@@ -33,37 +33,48 @@ dotnet run --project benchmarks/Glacier.Graphics.Benchmarks/Glacier.Graphics.Ben
 
 | Path | Mean Time | Throughput | Speedup vs Scalar |
 | :--- | :--- | :--- | :--- |
-| Scalar baseline (`EvaluateCubicScalar`) | `0.172 ms` | `580.1 M pts/s` | `1.00x` |
-| AVX2 (`EvaluateCubicVector256`) | `0.025 ms` | `3,942.3 M pts/s` | `6.80x` |
-| AVX-512 FMA (`EvaluateCubicAvx512`) | `0.021 ms` | `4,681.1 M pts/s` | `8.07x` |
+| Scalar baseline (`EvaluateCubicScalar`) | `0.178 ms` | `560.9 M pts/s` | `1.00x` |
+| AVX2 (`EvaluateCubicVector256`) | `0.021 ms` | `4,732.2 M pts/s` | `8.44x` |
+| AVX-512 FMA (`EvaluateCubicAvx512`) | `0.021 ms` | `4,795.5 M pts/s` | `8.55x` |
 
-### 2. Software Rasterizers (`800x600` LinearFramebuffer oval fill, `100` iterations after `50` warmup)
+### 2. Software & Tile-Compute Rasterizers (`800x600` LinearFramebuffer oval fill, `100` iterations after `50` warmup)
 
 | Rasterizer | Mean Time | Frame Rate |
 | :--- | :--- | :--- |
-| `CpuRasterizer.FillPath` | `0.124 ms/frame` | `8,086.0 FPS` |
-| `TileComputeRasterizer.Rasterize` | `0.872 ms/frame` | `1,147.1 FPS` |
+| `CpuRasterizer.FillPath` | `0.129 ms/frame` | `7,766.7 FPS` |
+| `TileComputeRasterizer.Rasterize` | `0.886 ms/frame` | `1,128.8 FPS` |
+| `GpuTileComputeRasterizer.Execute` (`CpuTileCompute`) | `0.361 ms/frame` | `2,768.5 FPS` |
 
 ### 3. Pure C# PNG Codec (`512x512` RGBA32 gradient, `50` iterations)
 
 | Operation | Mean Time | Notes |
 | :--- | :--- | :--- |
-| `PngEncoder.Encode` | `0.31 ms/frame` | `13.9 KB` compressed PNG output |
-| `PngDecoder.Decode` | `1.00 ms/frame` | `1,000.9 frames/sec` |
+| `PngEncoder.Encode` | `0.33 ms/frame` | `13.9 KB` compressed PNG output |
+| `PngDecoder.Decode` | `0.79 ms/frame` | `1,260.2 frames/sec` |
 
-### 4. JPEG Baseline Kernels (`64`-sample 8x8 block, `1,000,000` iterations)
+### 4. JPEG Baseline Kernels & Full Codec (`512x512` Q85 4:2:0 / `64`-sample 8x8 block)
 
-| Kernel | Mean Time | Throughput |
+| Kernel / Codec | Mean Time | Throughput / Output Size |
 | :--- | :--- | :--- |
-| `JpegAanIdct.Transform8x8` | `22.8 ns/block` | `43.89 M blocks/sec` |
-| `JpegColorTransform.ConvertBlock` (YCbCr -> RGBA) | `28.0 ns/block` | `35.70 M blocks/sec` |
+| `JpegAanIdct.Transform8x8` (`1,000,000` iters) | `24.0 ns/block` | `41.72 M blocks/sec` |
+| `JpegColorTransform.ConvertBlock` (YCbCr -> RGBA) | `28.4 ns/block` | `35.26 M blocks/sec` |
+| `JpegEncoder.Encode` (`512x512` Q85 4:2:0, `20` iters) | `6.23 ms/frame` | `17.9 KB` |
+| `JpegDecoder.Decode` (`512x512` `ReadOnlyMemory<byte>`) | `10.59 ms/frame` | `94.5 FPS` |
 
-### 5. Vector PDF 1.7 Generation (`100` iterations after `5` warmup)
+### 5. Lossless WebP (`VP8L`) Codec (`512x512` gradient, `20` iterations)
+
+| Operation | Mean Time | Throughput / Output Size |
+| :--- | :--- | :--- |
+| `WebpEncoder.EncodeLossless` (`WebpEncodeOptions.Fast`) | `7.93 ms/frame` | `768.1 KB` |
+| `WebpDecoder.Decode` (`ReadOnlyMemory<byte>`) | `5.33 ms/frame` | `187.5 FPS` |
+
+### 6. Vector PDF 1.7 & SVG Export (`100` / `200` iterations)
 
 | Generator | Mean Time | Throughput | Output Size |
 | :--- | :--- | :--- | :--- |
-| `PdfDocument` (`10`-page A4 vector fill + text) | `0.095 ms/doc` | `10,485.8 docs/sec` | `5.18 KB` |
-| `TinyPdfCreate.Markdown` (headings, list, inline styles) | `0.080 ms/doc` | `12,576.1 docs/sec` | `2.52 KB` |
+| `PdfDocument` (`10`-page A4 vector fill + text) | `0.100 ms/doc` | `9,971.0 docs/sec` | `5.18 KB` |
+| `TinyPdfCreate.Markdown` (headings, list, inline styles) | `0.103 ms/doc` | `9,746.1 docs/sec` | `2.52 KB` |
+| `SvgGraphicsCanvas` (`800x600` clear, fill, text) | `0.021 ms/doc` | `~47,600 docs/sec` | `460 bytes` |
 
 ### Credits
 

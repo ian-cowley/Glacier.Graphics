@@ -2,6 +2,15 @@
 
 All notable changes to `Glacier.Graphics` are documented here.
 
+## v2.0.0 (2026-12-15)
+
+- **Full RFC 2083 PNG Codec (`PngDecoder`, `PngEncoder`, `PngEncodeOptions`)**: Added support for color types `0` (Grayscale), `2` (RGB), `3` (Indexed `PLTE` + `tRNS`), `4` (Grayscale+Alpha), and `6` (RGBA), bit depths `1, 2, 4, 8, 16`, `tRNS` key/palette transparency, Adam7 interlacing (encode & decode), adaptive minimum-SAD row filtering, and `ReadOnlyMemory<byte>` / `Stream` / `ReadOnlySpan2D<Rgba32>` overloads.
+- **Baseline JPEG Encoder (`JpegEncoder`, `JpegAanFdct`) & Zero-Copy Paths**: Added pure-managed baseline DCT JPEG encoding (`4:4:4`, `4:2:2`, `4:2:0` subsampling, quality `1..100`, SIMD `RgbToYCbCrBlockCentered`, forward 8x8 AAN DCT, Annex K quantization & Huffman tables) plus `ReadOnlyMemory<byte>` / `ReadOnlySpan<byte>` / `Stream` decode overloads on `JpegDecoder` and zero-copy `TrueTypeFont(ReadOnlyMemory<byte>)`.
+- **Lossless WebP (`VP8L`) Codec (`WebpDecoder`, `WebpEncoder`)**: Added pure-managed RIFF/`WEBP`/`VP8L` lossless decoding and encoding with Predictor (`0..13`), Cross-Color, Subtract-Green, Color-Indexing (`1/2/4/8`-bit palette packing), LZ77 backward references with 2D distance mapping, color cache, and canonical prefix codes.
+- **Tile-Compute Vector Command Buffer & GPU Bridge (`Glacier.Graphics.Compute`)**: Added `VectorCommandBuffer`, 32/48-byte aligned GPU storage structs (`PathSegmentGpu`, `VectorDrawCommandGpu`, `TileWorkItemGpu`, `TileComputeDispatchDescriptor`), `IGpuVectorRasterizerBackend`, `CpuTileComputeBackend`, `GpuTileComputeRasterizer`, and embedded WGSL + SPIR-V 1.3 compute modules (`SpirvModuleBuilder`, `VectorRasterizerShaders`).
+- **OpenType Shaping (`OpenTypeShaper`) & SVG Export (`SvgGraphicsCanvas`)**: Added `kern` (Format 0), `GSUB` (Lookups 1, 4, 7 for single & ligature substitutions), and `GPOS` (Lookups 1, 2, 9 for single & pair positioning) shaping helpers, `Font.MeasureText(text, OpenTypeFeatures)` / `CpuGraphicsCanvas.DrawShapedText`, and `SvgGraphicsCanvas : IGraphicsCanvas` for vector SVG 1.1/2.0 export.
+- **Native AOT & Analyzer Enforcement**: Enabled `EnableTrimAnalyzer=true` and `EnableAotAnalyzer=true` alongside `IsAotCompatible=true` with zero external dependencies; added comprehensive `V2UpgradeTests` and v2.0.0 benchmarks.
+
 ## v1.3.0 (2026-12-13)
 
 - Added pure-managed font container normalization and encoding (`WoffDecoder.NormalizeToSfnt`, `EncodeWoff1`, `DecodeWoff1`, `DecodeWoff2` with transformed `glyf`/`loca` and `hmtx` reconstruction, and `WrapBareCffAsOpenType`).

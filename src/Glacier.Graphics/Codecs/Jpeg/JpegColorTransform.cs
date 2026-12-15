@@ -79,4 +79,68 @@ public static class JpegColorTransform
             outputBlock[i] = ConvertPixel(yBlock[i], cbBlock[i], crBlock[i]);
         }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void RgbToYCbCrPixel(Rgba32 px, out float y, out float cb, out float cr)
+    {
+        y = 0.299f * px.R + 0.587f * px.G + 0.114f * px.B;
+        cb = -0.168736f * px.R - 0.331264f * px.G + 0.5f * px.B + 128.0f;
+        cr = 0.5f * px.R - 0.418688f * px.G - 0.081312f * px.B + 128.0f;
+    }
+
+    /// <summary>
+    /// Vectorized conversion of 64 RGBA32 pixels (8x8 block) into centered [-128, 127] Y, Cb, Cr blocks.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static void RgbToYCbCrBlockCentered(
+        ReadOnlySpan<Rgba32> rgbaBlock,
+        Span<float> yBlock,
+        Span<float> cbBlock,
+        Span<float> crBlock)
+    {
+        if (rgbaBlock.Length < 64 || yBlock.Length < 64 || cbBlock.Length < 64 || crBlock.Length < 64)
+            throw new ArgumentException("Blocks must contain 64 samples.");
+
+        int i = 0;
+        if (Vector256.IsHardwareAccelerated)
+        {
+            ReadOnlySpan<uint> srcUint = MemoryMarshal.Cast<Rgba32, uint>(rgbaBlock);
+            var vMaskFF = Vector256.Create(0xFFu);
+            var v128 = Vector256.Create(128.0f);
+            var vYr = Vector256.Create(0.299f);
+            var vYg = Vector256.Create(0.587f);
+            var vYb = Vector256.Create(0.114f);
+            var vCbr = Vector256.Create(-0.168736f);
+            var vCbg = Vector256.Create(-0.331264f);
+            var vCbb = Vector256.Create(0.5f);
+            var vCrr = Vector256.Create(0.5f);
+            var vCrg = Vector256.Create(-0.418688f);
+            var vCrb = Vector256.Create(-0.081312f);
+
+            const int step = 8;
+            for (; i <= 64 - step; i += step)
+            {
+                var px = Vector256.Create(srcUint.Slice(i, step));
+                var r = Vector256.ConvertToSingle((px & vMaskFF).AsInt32());
+                var g = Vector256.ConvertToSingle(((px >>> 8) & vMaskFF).AsInt32());
+                var b = Vector256.ConvertToSingle(((px >>> 16) & vMaskFF).AsInt32());
+
+                var y = r * vYr + g * vYg + b * vYb - v128;
+                var cb = r * vCbr + g * vCbg + b * vCbb;
+                var cr = r * vCrr + g * vCrg + b * vCrb;
+
+                y.CopyTo(yBlock.Slice(i, step));
+                cb.CopyTo(cbBlock.Slice(i, step));
+                cr.CopyTo(crBlock.Slice(i, step));
+            }
+        }
+
+        for (; i < 64; i++)
+        {
+            Rgba32 px = rgbaBlock[i];
+            yBlock[i] = 0.299f * px.R + 0.587f * px.G + 0.114f * px.B - 128.0f;
+            cbBlock[i] = -0.168736f * px.R - 0.331264f * px.G + 0.5f * px.B;
+            crBlock[i] = 0.5f * px.R - 0.418688f * px.G - 0.081312f * px.B;
+        }
+    }
 }

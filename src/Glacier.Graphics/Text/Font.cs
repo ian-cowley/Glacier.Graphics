@@ -106,4 +106,17 @@ public sealed class Font
         // Fallback default proportional metric (approx 0.6 em per character)
         return text.Length * Size * 0.6f;
     }
+
+    /// <summary>
+    /// Measures text width in pixels/points with OpenType shaping (<c>GSUB</c>/<c>GPOS</c>/<c>kern</c>).
+    /// </summary>
+    public float MeasureText(ReadOnlySpan<char> text, OpenTypeFeatures features)
+    {
+        var face = EffectiveTypeface;
+        if (face != null)
+        {
+            return OpenTypeShaper.Shape(face, text, Size, features).TotalAdvancePoints;
+        }
+        return text.Length * Size * 0.6f;
+    }
 }
