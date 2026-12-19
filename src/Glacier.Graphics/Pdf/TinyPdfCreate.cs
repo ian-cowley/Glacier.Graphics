@@ -9,6 +9,9 @@ namespace Glacier.Graphics.Pdf;
 /// </summary>
 public partial class TinyPdfCreate
 {
+    internal readonly record struct PdfName(string Value);
+    internal readonly record struct PdfLiteralString(string Value);
+
     /// <summary>
     /// Starts the creation of a new PDF document.
     /// </summary>
@@ -98,6 +101,8 @@ public partial class TinyPdfCreate
             else if (c == ')') { BufferWriteAscii(w, "\\)"); i++; }
             else if (c == '\r') { BufferWriteAscii(w, "\\r"); i++; }
             else if (c == '\n') { BufferWriteAscii(w, "\\n"); i++; }
+            else if (c == '\t') { BufferWriteAscii(w, "\\t"); i++; }
+            else if (c < 0x20 || c == 0x7F) { BufferWriteAscii(w, "?"); i++; }
             else
             {
                 int winAnsi = AfmMetrics.UnicodeToWinAnsi(c);
@@ -139,6 +144,33 @@ public partial class TinyPdfCreate
         }
     }
 
+    private static void WritePdfName(IBufferWriter<byte> w, string name)
+    {
+        ReadOnlySpan<char> chars = name.StartsWith('/') ? name.AsSpan(1) : name.AsSpan();
+        BufferWriteAscii(w, "/");
+        Span<byte> buf = stackalloc byte[3];
+        const string hex = "0123456789ABCDEF";
+        for (int i = 0; i < chars.Length; i++)
+        {
+            char c = chars[i];
+            bool needsEscape = c < 0x21 || c > 0x7E || c is '#' or '(' or ')' or '<' or '>' or '[' or ']' or '{' or '}' or '/' or '%';
+            if (!needsEscape)
+            {
+                var s = w.GetSpan(1);
+                s[0] = (byte)c;
+                w.Advance(1);
+            }
+            else
+            {
+                byte b = c <= 0xFF ? (byte)c : (byte)'?';
+                buf[0] = (byte)'#';
+                buf[1] = (byte)hex[b >> 4];
+                buf[2] = (byte)hex[b & 0x0F];
+                w.Write(buf);
+            }
+        }
+    }
+
     private static void BufferWritePdfString(IBufferWriter<byte> w, ReadOnlySpan<char> prefix, ReadOnlySpan<char> content)
     {
         BufferWriteAscii(w, "(");
@@ -169,10 +201,18 @@ public partial class TinyPdfCreate
             if (System.Buffers.Text.Utf8Formatter.TryFormat(ff, span, out int bytesWritten)) writer.Advance(bytesWritten);
             return;
         }
+        if (val is PdfName pdfName)
+        {
+            WritePdfName(writer, pdfName.Value);
+            return;
+        }
+        if (val is PdfLiteralString pdfLiteral)
+        {
+            BufferWritePdfString(writer, ReadOnlySpan<char>.Empty, pdfLiteral.Value.AsSpan());
+            return;
+        }
         if (val is string s)
         {
-            if (s.StartsWith('/')) { BufferWriteUtf8(writer, s); return; }
-            if (s.StartsWith('(')) { BufferWriteUtf8(writer, s); return; }
             BufferWritePdfString(writer, ReadOnlySpan<char>.Empty, s.AsSpan());
             return;
         }
@@ -188,7 +228,7 @@ public partial class TinyPdfCreate
             BufferWriteAscii(writer, "<<\n");
             foreach (var kvp in dict)
             {
-                BufferWriteAscii(writer, "/"); BufferWriteAscii(writer, kvp.Key); BufferWriteAscii(writer, " ");
+                WritePdfName(writer, kvp.Key); BufferWriteAscii(writer, " ");
                 SerializeToWriter(writer, kvp.Value);
                 BufferWriteAscii(writer, "\n");
             }
@@ -411,7 +451,7 @@ public partial class TinyPdfCreate
                             if (pos + 1 < span.Length && span[pos] == '*' && span[pos + 1] == '*')
                             {
                                 int end = pos + 2;
-                                while (end + 1 < span.Length && !(span[end] == '*' && span[end + 1] == '*')) end++;
+                                while (end < span.Length && !(end + 1 < span.Length && span[end] == '*' && span[end + 1] == '*')) end++;
                                 int len = Math.Max(0, end - (pos + 2));
                                 var run = span.Slice(pos + 2, len);
                                 string runStr = new string(run);

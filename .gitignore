@@ -22,5 +22,10 @@ appsettings*.json
 TestResults/
 *.log
 *.tmp
+*.cobertura.xml
+*.trx
 *.env*
+.env*
+*.vault
+secrets.json
 !.env.example

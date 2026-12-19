@@ -1,7 +1,9 @@
 namespace Glacier.Graphics.Codecs.Jpeg;
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
+using System.IO;
 using Glacier.Graphics.Raster;
 
 /// <summary>
@@ -11,6 +13,9 @@ using Glacier.Graphics.Raster;
 /// </summary>
 public static class JpegDecoder
 {
+    private const long MaxImagePixels = 64_000_000L;
+    private const int MaxStreamBytes = 128 * 1024 * 1024;
+
     private static readonly byte[] ZigZag =
     [
          0,  1,  8, 16,  9,  2,  3, 10,
@@ -46,22 +51,41 @@ public static class JpegDecoder
         return Decode(jpegData.ToArray().AsMemory());
     }
 
-    public static LinearFramebuffer Decode(System.IO.Stream stream)
+    public static LinearFramebuffer Decode(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        if (stream is System.IO.MemoryStream ms && ms.TryGetBuffer(out ArraySegment<byte> seg))
+        if (stream is MemoryStream ms && ms.TryGetBuffer(out ArraySegment<byte> seg))
         {
-            int pos = (int)ms.Position;
-            return Decode(new ReadOnlyMemory<byte>(seg.Array, seg.Offset + pos, seg.Count - pos));
+            long pos = ms.Position;
+            if (pos < 0 || pos > seg.Count)
+                throw new InvalidDataException("Invalid JPEG stream position.");
+            return Decode(new ReadOnlyMemory<byte>(seg.Array, seg.Offset + (int)pos, seg.Count - (int)pos));
         }
 
-        using var copy = new System.IO.MemoryStream();
-        stream.CopyTo(copy);
-        if (copy.TryGetBuffer(out ArraySegment<byte> copiedSeg))
+        byte[] chunk = ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
-            return Decode(new ReadOnlyMemory<byte>(copiedSeg.Array, copiedSeg.Offset, (int)copy.Length));
+            using var copy = new MemoryStream();
+            long total = 0;
+            while (true)
+            {
+                int read = stream.Read(chunk, 0, chunk.Length);
+                if (read == 0) break;
+                total += read;
+                if (total > MaxStreamBytes)
+                    throw new InvalidDataException($"JPEG stream exceeds maximum allowed size ({MaxStreamBytes} bytes).");
+                copy.Write(chunk, 0, read);
+            }
+            if (copy.TryGetBuffer(out ArraySegment<byte> copiedSeg))
+            {
+                return Decode(new ReadOnlyMemory<byte>(copiedSeg.Array, copiedSeg.Offset, (int)copy.Length));
+            }
+            return Decode(copy.ToArray().AsMemory());
         }
-        return Decode(copy.ToArray().AsMemory());
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunk);
+        }
     }
 
     public static LinearFramebuffer Decode(ReadOnlyMemory<byte> jpegData)
@@ -132,7 +156,12 @@ public static class JpegDecoder
                 {
                     byte info = span[qOffset++];
                     int precision = (info >> 4) & 0x0F;
+                    if (precision > 1)
+                        throw new FormatException($"Invalid JPEG DQT precision {precision}.");
                     int tableId = info & 0x03;
+                    int tableBytes = precision == 0 ? 64 : 128;
+                    if (qOffset + tableBytes > endQ)
+                        throw new FormatException("Truncated JPEG DQT payload.");
                     float[] table = new float[64];
                     for (int k = 0; k < 64; k++)
                     {
@@ -155,9 +184,17 @@ public static class JpegDecoder
             }
             else if (marker is 0xC0 or 0xC1) // SOF0 / SOF1 (Baseline / Extended Sequential DCT)
             {
+                if (payloadLength < 6)
+                    throw new FormatException("Truncated JPEG SOF header.");
                 height = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(payloadOffset + 1, 2));
                 width = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(payloadOffset + 3, 2));
                 int numComponents = span[payloadOffset + 5];
+                if (numComponents < 1 || numComponents > 4 || 6 + (numComponents * 3) > payloadLength)
+                    throw new FormatException("Invalid JPEG SOF component table.");
+                if (width <= 0 || height <= 0)
+                    throw new FormatException("Invalid JPEG image dimensions.");
+                if ((long)width * height > MaxImagePixels)
+                    throw new InvalidDataException($"JPEG dimensions {width}x{height} exceed maximum supported pixel count ({MaxImagePixels}).");
 
                 components = new ComponentInfo[numComponents];
                 for (int c = 0; c < numComponents; c++)
@@ -186,6 +223,8 @@ public static class JpegDecoder
                 int endH = payloadOffset + payloadLength;
                 while (hOffset < endH)
                 {
+                    if (hOffset + 17 > endH)
+                        throw new FormatException("Truncated JPEG DHT header.");
                     byte info = span[hOffset++];
                     int tableClass = (info >> 4) & 0x0F; // 0 = DC, 1 = AC
                     int tableId = info & 0x03;
@@ -195,6 +234,8 @@ public static class JpegDecoder
 
                     int numSymbols = 0;
                     for (int k = 0; k < 16; k++) numSymbols += bits[k];
+                    if (hOffset + numSymbols > endH)
+                        throw new FormatException("Truncated JPEG DHT symbol table.");
 
                     ReadOnlySpan<byte> symbols = span.Slice(hOffset, numSymbols);
                     hOffset += numSymbols;
@@ -207,7 +248,11 @@ public static class JpegDecoder
             }
             else if (marker == 0xDA) // SOS (Start of Scan)
             {
+                if (payloadLength < 1)
+                    throw new FormatException("Truncated JPEG SOS header.");
                 int numCompInScan = span[payloadOffset];
+                if (1 + (numCompInScan * 2) > payloadLength)
+                    throw new FormatException("Truncated JPEG SOS component table.");
                 for (int c = 0; c < numCompInScan; c++)
                 {
                     int scanCompOffset = payloadOffset + 1 + (c * 2);
@@ -236,6 +281,8 @@ public static class JpegDecoder
 
         if (width <= 0 || height <= 0 || components == null || components.Length == 0)
             throw new FormatException("Invalid or incomplete JPEG header.");
+        if ((long)width * height > MaxImagePixels)
+            throw new InvalidDataException($"JPEG dimensions {width}x{height} exceed maximum supported pixel count ({MaxImagePixels}).");
 
         var framebuffer = new LinearFramebuffer(width, height);
         var bitReader = new JpegBitReader(jpegData, offset);
@@ -455,6 +502,8 @@ public static class JpegDecoder
 
         // 1. Decode DC coefficient
         int dcCategory = dcTable.Decode(reader);
+        if (dcCategory > 11)
+            throw new FormatException($"Invalid JPEG DC Huffman category {dcCategory}.");
         int dcDelta = reader.ReadSignedBits(dcCategory);
         int dc = comp.PreviousDc + dcDelta;
         comp.PreviousDc = dc;
@@ -483,6 +532,8 @@ public static class JpegDecoder
             {
                 k += zeroRun;
                 if (k >= 64) break;
+                if (category > 10)
+                    throw new FormatException($"Invalid JPEG AC Huffman category {category}.");
                 int acVal = reader.ReadSignedBits(category);
                 int naturalIndex = ZigZag[k];
                 block[naturalIndex] = acVal * quantTable[naturalIndex];

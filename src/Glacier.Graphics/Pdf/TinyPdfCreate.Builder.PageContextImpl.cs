@@ -185,13 +185,13 @@ public partial class TinyPdfCreate
 
                 var imgRef = _builder.AddObject(new Dictionary<string, object>
                 {
-                    ["Type"] = "/XObject",
-                    ["Subtype"] = "/Image",
+                    ["Type"] = new PdfName("/XObject"),
+                    ["Subtype"] = new PdfName("/Image"),
                     ["Width"] = imgWidth,
                     ["Height"] = imgHeight,
-                    ["ColorSpace"] = "/DeviceRGB",
+                    ["ColorSpace"] = new PdfName("/DeviceRGB"),
                     ["BitsPerComponent"] = 8,
-                    ["Filter"] = "/DCTDecode",
+                    ["Filter"] = new PdfName("/DCTDecode"),
                     ["Length"] = jpegBytes.Length
                 }, jpegBytes);
 
@@ -205,6 +205,8 @@ public partial class TinyPdfCreate
 
             public void Link(string url, double x, double y, double w, double h, LinkOptions? opts = null)
             {
+                ArgumentNullException.ThrowIfNull(url);
+                ValidateLinkUriScheme(url);
                 _links.Add((url, new double[] { x, y, x + w, y + h }));
                 if (opts?.Underline != null)
                 {
@@ -222,8 +224,45 @@ public partial class TinyPdfCreate
                 }
             }
 
+            private static void ValidateLinkUriScheme(string url)
+            {
+                for (int i = 0; i < url.Length; i++)
+                {
+                    char c = url[i];
+                    if (c < 0x20 || (c >= 0x7F && c <= 0x9F))
+                    {
+                        throw new ArgumentException("PDF link URI must not contain control characters.", nameof(url));
+                    }
+                }
+
+                string trimmed = url.TrimStart(' ');
+                if (trimmed.Length == 0)
+                {
+                    throw new ArgumentException("PDF link URI must not be empty or whitespace.", nameof(url));
+                }
+
+                int colon = trimmed.IndexOf(':');
+                if (colon < 0) return;
+
+                // Per RFC 3986, check any ':' appearing before '/', '?', or '#'.
+                int delim = trimmed.IndexOfAny(['/', '?', '#']);
+                if (delim >= 0 && delim < colon) return;
+
+                ReadOnlySpan<char> scheme = trimmed.AsSpan(0, colon);
+                if (!scheme.Equals("http", StringComparison.OrdinalIgnoreCase) &&
+                    !scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
+                    !scheme.Equals("mailto", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ArgumentException($"Disallowed PDF link URI scheme '{scheme}'. Only http, https, mailto, and relative URIs are permitted.", nameof(url));
+                }
+            }
+
             public void Circle(double cx, double cy, double radius, string? fill = null, string? stroke = null, double lineWidth = 1)
             {
+                double[]? rgbFill = fill != null ? ParseColor(fill) : null;
+                double[]? rgbStroke = stroke != null ? ParseColor(stroke) : null;
+                if (rgbFill == null && rgbStroke == null) return;
+
                 double k = 0.5522847498;
                 double r = radius;
                 double k_r = k * r;
@@ -245,49 +284,68 @@ public partial class TinyPdfCreate
                 BufferWriteDouble(_writer, cx + r, 2); BufferWriteAscii(_writer, " "); BufferWriteDouble(_writer, cy - k_r, 2); BufferWriteAscii(_writer, " ");
                 BufferWriteDouble(_writer, cx + r, 2); BufferWriteAscii(_writer, " "); BufferWriteDouble(_writer, cy, 2); BufferWriteAscii(_writer, " c\n");
 
-                if (fill != null)
+                if (rgbFill != null)
                 {
-                    var rgbFill = ParseColor(fill);
-                    if (rgbFill != null)
-                    {
-                        BufferWriteDouble(_writer, rgbFill[0], 3); BufferWriteAscii(_writer, " ");
-                        BufferWriteDouble(_writer, rgbFill[1], 3); BufferWriteAscii(_writer, " ");
-                        BufferWriteDouble(_writer, rgbFill[2], 3); BufferWriteAscii(_writer, " rg\n");
-                    }
+                    BufferWriteDouble(_writer, rgbFill[0], 3); BufferWriteAscii(_writer, " ");
+                    BufferWriteDouble(_writer, rgbFill[1], 3); BufferWriteAscii(_writer, " ");
+                    BufferWriteDouble(_writer, rgbFill[2], 3); BufferWriteAscii(_writer, " rg\n");
                 }
 
-                if (stroke != null)
+                if (rgbStroke != null)
                 {
-                    var rgbStroke = ParseColor(stroke);
-                    if (rgbStroke != null)
-                    {
-                        BufferWriteDouble(_writer, lineWidth, 2); BufferWriteAscii(_writer, " w\n");
-                        BufferWriteDouble(_writer, rgbStroke[0], 3); BufferWriteAscii(_writer, " ");
-                        BufferWriteDouble(_writer, rgbStroke[1], 3); BufferWriteAscii(_writer, " ");
-                        BufferWriteDouble(_writer, rgbStroke[2], 3); BufferWriteAscii(_writer, " RG\n");
-                    }
+                    BufferWriteDouble(_writer, lineWidth, 2); BufferWriteAscii(_writer, " w\n");
+                    BufferWriteDouble(_writer, rgbStroke[0], 3); BufferWriteAscii(_writer, " ");
+                    BufferWriteDouble(_writer, rgbStroke[1], 3); BufferWriteAscii(_writer, " ");
+                    BufferWriteDouble(_writer, rgbStroke[2], 3); BufferWriteAscii(_writer, " RG\n");
                 }
 
-                if (fill != null && stroke != null) BufferWriteAscii(_writer, "B\n");
-                else if (fill != null) BufferWriteAscii(_writer, "f\n");
-                else if (stroke != null) BufferWriteAscii(_writer, "S\n");
+                if (rgbFill != null && rgbStroke != null) BufferWriteAscii(_writer, "B\n");
+                else if (rgbFill != null) BufferWriteAscii(_writer, "f\n");
+                else BufferWriteAscii(_writer, "S\n");
             }
 
             public void Wedge(double cx, double cy, double radius, double startAngle, double endAngle, string? fill = null, string? stroke = null, double lineWidth = 1)
             {
-                BufferWriteDouble(_writer, cx, 2); BufferWriteAscii(_writer, " "); BufferWriteDouble(_writer, cy, 2); BufferWriteAscii(_writer, " m\n");
+                if (!double.IsFinite(cx) || !double.IsFinite(cy) || !double.IsFinite(radius) ||
+                    !double.IsFinite(startAngle) || !double.IsFinite(endAngle) || !double.IsFinite(lineWidth) ||
+                    radius <= 0.0)
+                {
+                    return;
+                }
+
+                double[]? rgbFill = fill != null ? ParseColor(fill) : null;
+                double[]? rgbStroke = stroke != null ? ParseColor(stroke) : null;
+                if (rgbFill == null && rgbStroke == null) return;
+
+                double sweepDeg = endAngle - startAngle;
+                if (sweepDeg == 0.0)
+                {
+                    return;
+                }
+
+                double normalizedSweepDeg;
+                if (Math.Abs(sweepDeg) >= 360.0)
+                {
+                    normalizedSweepDeg = 360.0;
+                }
+                else
+                {
+                    normalizedSweepDeg = sweepDeg % 360.0;
+                    if (normalizedSweepDeg < 0.0) normalizedSweepDeg += 360.0;
+                    if (normalizedSweepDeg == 0.0) return;
+                }
 
                 double startRad = startAngle * Math.PI / 180.0;
-                double endRad = endAngle * Math.PI / 180.0;
+                double sweepAngle = normalizedSweepDeg * Math.PI / 180.0;
+
+                BufferWriteDouble(_writer, cx, 2); BufferWriteAscii(_writer, " "); BufferWriteDouble(_writer, cy, 2); BufferWriteAscii(_writer, " m\n");
+
                 double startX = cx + radius * Math.Cos(startRad);
                 double startY = cy + radius * Math.Sin(startRad);
 
                 BufferWriteDouble(_writer, startX, 2); BufferWriteAscii(_writer, " "); BufferWriteDouble(_writer, startY, 2); BufferWriteAscii(_writer, " l\n");
 
-                double sweepAngle = endRad - startRad;
-                if (sweepAngle < 0) sweepAngle += 2 * Math.PI;
-
-                int segments = (int)Math.Ceiling(Math.Abs(sweepAngle) / (Math.PI / 2));
+                int segments = Math.Clamp((int)Math.Ceiling(sweepAngle / (Math.PI / 2)), 1, 4);
                 double segmentAngle = sweepAngle / segments;
 
                 for (int i = 0; i < segments; i++)
@@ -316,32 +374,24 @@ public partial class TinyPdfCreate
 
                 BufferWriteAscii(_writer, "h\n");
 
-                if (fill != null)
+                if (rgbFill != null)
                 {
-                    var rgbFill = ParseColor(fill);
-                    if (rgbFill != null)
-                    {
-                        BufferWriteDouble(_writer, rgbFill[0], 3); BufferWriteAscii(_writer, " ");
-                        BufferWriteDouble(_writer, rgbFill[1], 3); BufferWriteAscii(_writer, " ");
-                        BufferWriteDouble(_writer, rgbFill[2], 3); BufferWriteAscii(_writer, " rg\n");
-                    }
+                    BufferWriteDouble(_writer, rgbFill[0], 3); BufferWriteAscii(_writer, " ");
+                    BufferWriteDouble(_writer, rgbFill[1], 3); BufferWriteAscii(_writer, " ");
+                    BufferWriteDouble(_writer, rgbFill[2], 3); BufferWriteAscii(_writer, " rg\n");
                 }
 
-                if (stroke != null)
+                if (rgbStroke != null)
                 {
-                    var rgbStroke = ParseColor(stroke);
-                    if (rgbStroke != null)
-                    {
-                        BufferWriteDouble(_writer, lineWidth, 2); BufferWriteAscii(_writer, " w\n");
-                        BufferWriteDouble(_writer, rgbStroke[0], 3); BufferWriteAscii(_writer, " ");
-                        BufferWriteDouble(_writer, rgbStroke[1], 3); BufferWriteAscii(_writer, " ");
-                        BufferWriteDouble(_writer, rgbStroke[2], 3); BufferWriteAscii(_writer, " RG\n");
-                    }
+                    BufferWriteDouble(_writer, lineWidth, 2); BufferWriteAscii(_writer, " w\n");
+                    BufferWriteDouble(_writer, rgbStroke[0], 3); BufferWriteAscii(_writer, " ");
+                    BufferWriteDouble(_writer, rgbStroke[1], 3); BufferWriteAscii(_writer, " ");
+                    BufferWriteDouble(_writer, rgbStroke[2], 3); BufferWriteAscii(_writer, " RG\n");
                 }
 
-                if (fill != null && stroke != null) BufferWriteAscii(_writer, "B\n");
-                else if (fill != null) BufferWriteAscii(_writer, "f\n");
-                else if (stroke != null) BufferWriteAscii(_writer, "S\n");
+                if (rgbFill != null && rgbStroke != null) BufferWriteAscii(_writer, "B\n");
+                else if (rgbFill != null) BufferWriteAscii(_writer, "f\n");
+                else BufferWriteAscii(_writer, "S\n");
             }
         }
     }

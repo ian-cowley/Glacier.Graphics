@@ -46,7 +46,7 @@ An audit of `src/`, `tests/`, `benchmarks/`, `docs/`, and `.github/workflows/pub
     - **Type 6 (RGBA):** `8, 16` bpp.
   - **16-bit conversion:** Big-endian 16-bit channel samples scaled cleanly to 8-bit (`sample >> 8`).
   - **Interlace method `1` (Adam7):** Implement all 7 Adam7 passes (`x0, dx, y0, dy` tables), computing per-pass sub-image width/height, skipping empty passes when dimensions are small, reconstructing per-pass scanlines with the proper filter stride (`max(1, bitsPerPixel / 8)`), and scattering pixels into the target `LinearFramebuffer`.
-  - **Filter reconstruction (`PngFilters`):** Keep existing vectorized `ReconstructScanline` and ensure sub-byte bit depths (`1, 2, 4` bpp) pass `bytesPerPixel = 1` per RFC 2083 §9.
+  - **Filter reconstruction (`PngFilters`):** Keep existing vectorized `ReconstructScanline` and verify sub-byte bit depths (`1, 2, 4` bpp) pass `bytesPerPixel = 1` per RFC 2083 §9.
 
 - **`PngEncoder` & `PngEncodeOptions`**
   - Keep `Encode(LinearFramebuffer)` and `Encode(LinearFramebuffer, Stream)` unchanged in signature (defaulting to 8-bit RGBA).

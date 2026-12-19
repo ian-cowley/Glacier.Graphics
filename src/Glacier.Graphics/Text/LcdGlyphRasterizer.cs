@@ -19,10 +19,12 @@ public sealed class LcdGlyphBitmap
 
     public LcdGlyphBitmap(int width, int height)
     {
+        if (width < 0 || height < 0)
+            throw new ArgumentOutOfRangeException(width < 0 ? nameof(width) : nameof(height), "Bitmap dimensions must be non-negative.");
         Width = width;
         Height = height;
-        Stride = width * 3;
-        Data = new byte[Stride * height];
+        Stride = checked(width * 3);
+        Data = new byte[checked(Stride * height)];
     }
 }
 
@@ -47,6 +49,8 @@ public static class LcdGlyphRasterizer
         return table;
     }
 
+    private const int MaxGlyphBitmapDimension = 4096;
+
     /// <summary>
     /// Rasterizes a glyph outline into an LCD sub-pixel RGB coverage bitmap.
     /// </summary>
@@ -59,6 +63,14 @@ public static class LcdGlyphRasterizer
         if (glyphPath == null || glyphPath.PointCount == 0)
         {
             return new LcdGlyphBitmap(0, 0);
+        }
+        if (!float.IsFinite(scale) || scale <= 0f)
+        {
+            throw new ArgumentOutOfRangeException(nameof(scale), "Glyph rasterization scale must be positive and finite.");
+        }
+        if (!float.IsFinite(fractionalX))
+        {
+            fractionalX = 0f;
         }
 
         // Quantize fractional subpixel position to 1/4 pixel increments
@@ -83,9 +95,13 @@ public static class LcdGlyphRasterizer
 
         int pixelWidth = Math.Max(1, maxPixelX - minPixelX + 2);
         int pixelHeight = Math.Max(1, maxPixelY - minPixelY + 2);
+        if (pixelWidth > MaxGlyphBitmapDimension || pixelHeight > MaxGlyphBitmapDimension)
+        {
+            throw new ArgumentOutOfRangeException(nameof(scale), $"Rasterized glyph dimensions {pixelWidth}x{pixelHeight} exceed limit ({MaxGlyphBitmapDimension}).");
+        }
 
         // Subpixel resolution: 3 horizontal sub-pixels per physical pixel
-        int subpixelWidth = pixelWidth * 3;
+        int subpixelWidth = checked(pixelWidth * 3);
 
         // Transform path into subpixel coordinate space
         // Subpixel X: 3 * (scale * x + fractionalX - minPixelX)
@@ -156,7 +172,7 @@ public static class LcdGlyphRasterizer
         // Active edge table scanline evaluation
         edges.Sort((a, b) => a.YMin.CompareTo(b.YMin));
 
-        var intersections = new List<float>(32);
+        var intersections = new List<(float X, int Dir)>(32);
         var active = new List<Edge>(edges.Count);
         int edgeIdx = 0;
 
@@ -188,24 +204,47 @@ public static class LcdGlyphRasterizer
                 var edge = active[i];
                 float t = (scanY - edge.YMin) / (edge.YMax - edge.YMin);
                 float x = edge.XMin + t * (edge.XMax - edge.XMin);
-                intersections.Add(x);
+                intersections.Add((x, edge.Direction));
             }
 
-            intersections.Sort();
+            intersections.Sort(static (a, b) => a.X.CompareTo(b.X));
 
             int targetRow = (y / vSub) * width;
+            int coverageStep = (int)MathF.Round(255f / vSub);
 
-            // Fill spans
-            for (int i = 0; i < intersections.Count - 1; i += 2)
+            if (rule == WindingRule.EvenOdd)
             {
-                int xStart = Math.Max(0, (int)MathF.Round(intersections[i]));
-                int xEnd = Math.Min(width - 1, (int)MathF.Round(intersections[i + 1]));
-
-                for (int x = xStart; x <= xEnd; x++)
+                for (int i = 0; i < intersections.Count - 1; i += 2)
                 {
-                    int idx = targetRow + x;
-                    int cur = coverage[idx] + (255 / vSub);
-                    coverage[idx] = (byte)Math.Min(255, cur);
+                    int xStart = Math.Max(0, (int)MathF.Round(intersections[i].X));
+                    int xEnd = Math.Min(width - 1, (int)MathF.Round(intersections[i + 1].X));
+
+                    for (int x = xStart; x <= xEnd; x++)
+                    {
+                        int idx = targetRow + x;
+                        int cur = coverage[idx] + coverageStep;
+                        coverage[idx] = (byte)Math.Min(255, cur);
+                    }
+                }
+            }
+            else
+            {
+                int winding = 0;
+                for (int i = 0; i < intersections.Count - 1; i++)
+                {
+                    winding += intersections[i].Dir;
+                    if (winding != 0)
+                    {
+                        int xStart = Math.Max(0, (int)MathF.Round(intersections[i].X));
+                        int xEnd = Math.Min(width - 1, (int)MathF.Round(intersections[i + 1].X));
+
+                        for (int x = xStart; x <= xEnd; x++)
+                        {
+                            int idx = targetRow + x;
+                            int cur = coverage[idx] + coverageStep;
+                            coverage[idx] = (byte)Math.Min(255, cur);
+                        }
+                    }
                 }
             }
         }

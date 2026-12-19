@@ -53,22 +53,22 @@ public partial class TinyPdfCreate
             {
                 annots.Add(AddObject(new Dictionary<string, object>
                 {
-                    ["Type"] = "/Annot",
-                    ["Subtype"] = "/Link",
+                    ["Type"] = new PdfName("/Annot"),
+                    ["Subtype"] = new PdfName("/Link"),
                     ["Rect"] = new List<double> { lnk.Rect[0], lnk.Rect[1], lnk.Rect[2], lnk.Rect[3] },
                     ["Border"] = new List<int> { 0, 0, 0 },
                     ["A"] = new Dictionary<string, object>
                     {
-                        ["Type"] = "/Action",
-                        ["S"] = "/URI",
-                        ["URI"] = lnk.Url
+                        ["Type"] = new PdfName("/Action"),
+                        ["S"] = new PdfName("/URI"),
+                        ["URI"] = new PdfLiteralString(lnk.Url)
                     }
                 }));
             }
 
             var pageDict = new Dictionary<string, object>
             {
-                ["Type"] = "/Page",
+                ["Type"] = new PdfName("/Page"),
                 ["Parent"] = null!, // Will be set in Build
                 ["MediaBox"] = new List<double> { 0, 0, width, height },
                 ["Contents"] = contentRef,
@@ -116,27 +116,27 @@ public partial class TinyPdfCreate
 
             var fontMap = new Dictionary<PdfFont, Ref>(14)
             {
-                [PdfFont.Helvetica] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Helvetica", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.Times] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Times-Roman", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.Courier] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Courier", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.HelveticaBold] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Helvetica-Bold", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.HelveticaOblique] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Helvetica-Oblique", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.HelveticaBoldOblique] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Helvetica-BoldOblique", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.TimesBold] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Times-Bold", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.TimesItalic] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Times-Italic", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.TimesBoldItalic] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Times-BoldItalic", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.CourierBold] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Courier-Bold", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.CourierOblique] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Courier-Oblique", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.CourierBoldOblique] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Courier-BoldOblique", ["Encoding"] = "/WinAnsiEncoding" }),
-                [PdfFont.Symbol] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/Symbol" }),
-                [PdfFont.ZapfDingbats] = AddTransient(new Dictionary<string, object> { ["Type"] = "/Font", ["Subtype"] = "/Type1", ["BaseFont"] = "/ZapfDingbats" })
+                [PdfFont.Helvetica] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Helvetica"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.Times] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Times-Roman"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.Courier] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Courier"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.HelveticaBold] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Helvetica-Bold"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.HelveticaOblique] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Helvetica-Oblique"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.HelveticaBoldOblique] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Helvetica-BoldOblique"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.TimesBold] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Times-Bold"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.TimesItalic] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Times-Italic"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.TimesBoldItalic] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Times-BoldItalic"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.CourierBold] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Courier-Bold"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.CourierOblique] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Courier-Oblique"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.CourierBoldOblique] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Courier-BoldOblique"), ["Encoding"] = new PdfName("/WinAnsiEncoding") }),
+                [PdfFont.Symbol] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/Symbol") }),
+                [PdfFont.ZapfDingbats] = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Font"), ["Subtype"] = new PdfName("/Type1"), ["BaseFont"] = new PdfName("/ZapfDingbats") })
             };
 
-            var pagesRef = AddTransient(new Dictionary<string, object> { ["Type"] = "/Pages", ["Kids"] = _pages, ["Count"] = _pages.Count });
+            var pagesRef = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Pages"), ["Kids"] = _pages, ["Count"] = _pages.Count });
 
             foreach (var obj in _objects)
             {
-                if (obj.Dict.TryGetValue("Type", out var type) && type?.ToString() == "/Page")
+                if (obj.Dict.TryGetValue("Type", out var type) && type is PdfName typeName && typeName.Value == "/Page")
                 {
                     obj.Dict["Parent"] = pagesRef;
                     if (obj.Dict.TryGetValue("Resources", out var resObj) && resObj is Dictionary<string, object> resources)
@@ -153,7 +153,7 @@ public partial class TinyPdfCreate
                 }
             }
 
-            var catalogRef = AddTransient(new Dictionary<string, object> { ["Type"] = "/Catalog", ["Pages"] = pagesRef });
+            var catalogRef = AddTransient(new Dictionary<string, object> { ["Type"] = new PdfName("/Catalog"), ["Pages"] = pagesRef });
 
             int totalObjects = transientId - 1;
             var offsets = new long[totalObjects + 1];
@@ -174,7 +174,7 @@ public partial class TinyPdfCreate
                     byte[] streamData = obj.Stream;
                     // Never overwrite pre-encoded streams (e.g., JPEG /DCTDecode XObjects) with /FlateDecode!
                     bool hasPreEncodedFilter = obj.Dict.TryGetValue("Filter", out var existingFilter)
-                        && existingFilter?.ToString() != "/FlateDecode";
+                        && (existingFilter is PdfName filterName ? filterName.Value != "/FlateDecode" : existingFilter?.ToString() != "/FlateDecode");
                     bool shouldCompress = Compress && !hasPreEncodedFilter;
 
                     if (shouldCompress)
@@ -184,7 +184,7 @@ public partial class TinyPdfCreate
                         {
                             zs.Write(streamData, 0, streamData.Length);
                         }
-                        obj.Dict["Filter"] = "/FlateDecode";
+                        obj.Dict["Filter"] = new PdfName("/FlateDecode");
                         obj.Dict["Length"] = compWriter.WrittenCount;
                     }
                     else

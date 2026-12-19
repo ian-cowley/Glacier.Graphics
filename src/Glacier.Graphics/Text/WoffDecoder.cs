@@ -1,6 +1,7 @@
 namespace Glacier.Graphics.Text;
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
@@ -19,6 +20,9 @@ public static class WoffDecoder
     private const uint MagicOtto = 0x4F54544Fu;    // 'OTTO'
     private const uint MagicWoff1 = 0x774F4646u;   // 'wOFF'
     private const uint MagicWoff2 = 0x774F4632u;   // 'wOF2'
+    private const int MaxDecompressedFontBytes = 64 * 1024 * 1024;
+    private const int MaxWoff2GlyphPoints = 65535;
+    private const int MaxWoff2CompositeComponents = 4096;
 
     // W3C WOFF2 Table 2: Known Table Tags (indices 0..62)
     private static readonly string[] KnownWoff2Tags =
@@ -61,8 +65,17 @@ public static class WoffDecoder
     public static byte[] EncodeWoff1(byte[] sfnt)
     {
         ArgumentNullException.ThrowIfNull(sfnt);
+        if (sfnt.Length < 12)
+        {
+            throw new InvalidDataException("SFNT header truncated.");
+        }
+
         uint flavor = SfntBinaryHelpers.ReadUInt32(sfnt, 0);
         ushort numTables = SfntBinaryHelpers.ReadUInt16(sfnt, 4);
+        if (12L + numTables * 16L > sfnt.Length)
+        {
+            throw new InvalidDataException("SFNT table directory truncated.");
+        }
 
         var entries = new List<(string tag, byte[] orig, byte[] comp, uint checksum)>(numTables);
         int sfntSize = 12 + numTables * 16;
@@ -72,12 +85,18 @@ public static class WoffDecoder
             int rec = 12 + i * 16;
             string tag = SfntBinaryHelpers.ReadTag(sfnt, rec);
             uint checksum = SfntBinaryHelpers.ReadUInt32(sfnt, rec + 4);
-            int offset = (int)SfntBinaryHelpers.ReadUInt32(sfnt, rec + 8);
-            int length = (int)SfntBinaryHelpers.ReadUInt32(sfnt, rec + 12);
+            uint offsetU = SfntBinaryHelpers.ReadUInt32(sfnt, rec + 8);
+            uint lengthU = SfntBinaryHelpers.ReadUInt32(sfnt, rec + 12);
+            if ((ulong)offsetU + lengthU > (ulong)sfnt.Length || lengthU > MaxDecompressedFontBytes)
+            {
+                throw new InvalidDataException($"SFNT table '{tag}' out of bounds.");
+            }
+            int offset = (int)offsetU;
+            int length = (int)lengthU;
 
             byte[] orig = new byte[length];
             Buffer.BlockCopy(sfnt, offset, orig, 0, length);
-            sfntSize += (length + 3) & ~3;
+            sfntSize = checked(sfntSize + ((length + 3) & ~3));
 
             using var ms = new MemoryStream();
             using (var zlib = new ZLibStream(ms, CompressionLevel.Optimal, leaveOpen: true))
@@ -139,31 +158,48 @@ public static class WoffDecoder
 
         uint flavor = SfntBinaryHelpers.ReadUInt32(woff, 4);
         ushort numTables = SfntBinaryHelpers.ReadUInt16(woff, 12);
-        if (44 + numTables * 20 > woff.Length)
+        if (44L + numTables * 20L > woff.Length)
         {
             throw new InvalidDataException("WOFF 1.0 table directory truncated.");
         }
 
+        long totalDecompressed = 0;
         var tables = new Dictionary<string, byte[]>(numTables, StringComparer.Ordinal);
         for (int i = 0; i < numTables; i++)
         {
             int rec = 44 + i * 20;
             string tag = SfntBinaryHelpers.ReadTag(woff, rec);
-            int offset = (int)SfntBinaryHelpers.ReadUInt32(woff, rec + 4);
-            int compLength = (int)SfntBinaryHelpers.ReadUInt32(woff, rec + 8);
-            int origLength = (int)SfntBinaryHelpers.ReadUInt32(woff, rec + 12);
+            uint offsetU = SfntBinaryHelpers.ReadUInt32(woff, rec + 4);
+            uint compLengthU = SfntBinaryHelpers.ReadUInt32(woff, rec + 8);
+            uint origLengthU = SfntBinaryHelpers.ReadUInt32(woff, rec + 12);
 
-            if (offset < 0 || compLength < 0 || offset + compLength > woff.Length)
+            if ((ulong)offsetU + compLengthU > (ulong)woff.Length)
             {
                 throw new InvalidDataException($"WOFF 1.0 table '{tag}' out of bounds.");
             }
+            if (origLengthU > MaxDecompressedFontBytes)
+            {
+                throw new InvalidDataException($"WOFF 1.0 table '{tag}' decompressed length {origLengthU} exceeds limit ({MaxDecompressedFontBytes}).");
+            }
+            totalDecompressed += origLengthU;
+            if (totalDecompressed > MaxDecompressedFontBytes)
+            {
+                throw new InvalidDataException($"WOFF 1.0 total decompressed size exceeds limit ({MaxDecompressedFontBytes}).");
+            }
+
+            int offset = (int)offsetU;
+            int compLength = (int)compLengthU;
+            int origLength = (int)origLengthU;
 
             if (compLength < origLength)
             {
                 using var src = new MemoryStream(woff, offset, compLength);
                 using var zlib = new ZLibStream(src, CompressionMode.Decompress);
-                byte[] decoded = new byte[origLength];
-                zlib.ReadExactly(decoded);
+                byte[] decoded = ReadStreamBounded(zlib, origLength, $"WOFF 1.0 table '{tag}'");
+                if (decoded.Length != origLength)
+                {
+                    throw new InvalidDataException($"WOFF 1.0 table '{tag}' decompressed length mismatch ({decoded.Length} != {origLength}).");
+                }
                 tables[tag] = decoded;
             }
             else
@@ -190,12 +226,17 @@ public static class WoffDecoder
 
         uint flavor = SfntBinaryHelpers.ReadUInt32(woff2, 4);
         ushort numTables = SfntBinaryHelpers.ReadUInt16(woff2, 12);
-        int totalCompressedSize = (int)SfntBinaryHelpers.ReadUInt32(woff2, 20);
+        uint totalCompressedSizeU = SfntBinaryHelpers.ReadUInt32(woff2, 20);
 
         int cursor = 48;
+        long totalExpectedBytes = 0;
         var entries = new List<Woff2TableEntry>(numTables);
         for (int i = 0; i < numTables; i++)
         {
+            if (cursor >= woff2.Length)
+            {
+                throw new InvalidDataException("WOFF 2.0 table directory truncated.");
+            }
             byte flags = woff2[cursor++];
             int knownIndex = flags & 0x3F;
             int transformVersion = (flags >> 6) & 0x03;
@@ -203,6 +244,10 @@ public static class WoffDecoder
             string tag;
             if (knownIndex == 63)
             {
+                if (cursor + 4 > woff2.Length)
+                {
+                    throw new InvalidDataException("WOFF 2.0 custom table tag truncated.");
+                }
                 tag = Encoding.ASCII.GetString(woff2, cursor, 4);
                 cursor += 4;
             }
@@ -219,25 +264,36 @@ public static class WoffDecoder
             bool hasTransform = (tag is "glyf" or "loca") ? (transformVersion != 3) : (transformVersion != 0);
             uint transformLength = hasTransform ? ReadUIntBase128(woff2, ref cursor) : origLength;
 
+            if (origLength > MaxDecompressedFontBytes || transformLength > MaxDecompressedFontBytes)
+            {
+                throw new InvalidDataException($"WOFF 2.0 table '{tag}' exceeds maximum allowed size ({MaxDecompressedFontBytes}).");
+            }
+            if (!(tag == "loca" && hasTransform))
+            {
+                totalExpectedBytes += hasTransform ? transformLength : origLength;
+                if (totalExpectedBytes > MaxDecompressedFontBytes)
+                {
+                    throw new InvalidDataException($"WOFF 2.0 total table bytes exceed maximum allowed size ({MaxDecompressedFontBytes}).");
+                }
+            }
+
             entries.Add(new Woff2TableEntry(tag, transformVersion, hasTransform, (int)origLength, (int)transformLength));
         }
 
-        if (cursor + totalCompressedSize > woff2.Length)
+        if ((long)cursor + totalCompressedSizeU > woff2.Length)
         {
             throw new InvalidDataException("WOFF 2.0 compressed stream exceeds file length.");
         }
 
         byte[] decompressed;
-        using (var compressedStream = new MemoryStream(woff2, cursor, totalCompressedSize))
+        using (var compressedStream = new MemoryStream(woff2, cursor, (int)totalCompressedSizeU))
         using (var brotli = new BrotliStream(compressedStream, CompressionMode.Decompress))
-        using (var output = new MemoryStream())
         {
-            brotli.CopyTo(output);
-            decompressed = output.ToArray();
+            decompressed = ReadStreamBounded(brotli, MaxDecompressedFontBytes, "WOFF 2.0 Brotli stream");
         }
 
         var rawStreams = new Dictionary<string, (Woff2TableEntry entry, byte[] data)>(StringComparer.Ordinal);
-        int streamOffset = 0;
+        long streamOffset = 0;
         foreach (var entry in entries)
         {
             if (entry.Tag == "loca" && entry.HasTransform)
@@ -247,13 +303,13 @@ public static class WoffDecoder
             }
 
             int byteLen = entry.HasTransform ? entry.TransformLength : entry.OrigLength;
-            if (streamOffset + byteLen > decompressed.Length)
+            if (byteLen < 0 || streamOffset + byteLen > decompressed.Length)
             {
                 throw new InvalidDataException($"WOFF 2.0 decompressed stream too short for table '{entry.Tag}'.");
             }
 
             byte[] slice = new byte[byteLen];
-            Buffer.BlockCopy(decompressed, streamOffset, slice, 0, byteLen);
+            Buffer.BlockCopy(decompressed, (int)streamOffset, slice, 0, byteLen);
             streamOffset += byteLen;
             rawStreams[entry.Tag] = (entry, slice);
         }
@@ -362,29 +418,33 @@ public static class WoffDecoder
         ushort numGlyphs = SfntBinaryHelpers.ReadUInt16(transformed, 4);
         ushort indexFormat = SfntBinaryHelpers.ReadUInt16(transformed, 6);
 
-        int nContourSize = (int)SfntBinaryHelpers.ReadUInt32(transformed, 8);
-        int nPointsSize = (int)SfntBinaryHelpers.ReadUInt32(transformed, 12);
-        int flagSize = (int)SfntBinaryHelpers.ReadUInt32(transformed, 16);
-        int glyphSize = (int)SfntBinaryHelpers.ReadUInt32(transformed, 20);
-        int compositeSize = (int)SfntBinaryHelpers.ReadUInt32(transformed, 24);
-        int bboxSize = (int)SfntBinaryHelpers.ReadUInt32(transformed, 28);
-        int instructionSize = (int)SfntBinaryHelpers.ReadUInt32(transformed, 32);
+        uint nContourSize = SfntBinaryHelpers.ReadUInt32(transformed, 8);
+        uint nPointsSize = SfntBinaryHelpers.ReadUInt32(transformed, 12);
+        uint flagSize = SfntBinaryHelpers.ReadUInt32(transformed, 16);
+        uint glyphSize = SfntBinaryHelpers.ReadUInt32(transformed, 20);
+        uint compositeSize = SfntBinaryHelpers.ReadUInt32(transformed, 24);
+        uint bboxSize = SfntBinaryHelpers.ReadUInt32(transformed, 28);
+        uint instructionSize = SfntBinaryHelpers.ReadUInt32(transformed, 32);
 
-        int pos = 36;
-        ReadOnlySpan<byte> SliceNext(int len)
+        long pos = 36;
+        ReadOnlySpan<byte> SliceNext(uint len, string name)
         {
-            var s = transformed.AsSpan(pos, len);
+            if (pos + len > transformed.Length)
+            {
+                throw new InvalidDataException($"WOFF2 transformed glyf substream '{name}' exceeds buffer.");
+            }
+            var s = transformed.AsSpan((int)pos, (int)len);
             pos += len;
             return s;
         }
 
-        var nContourSpan = SliceNext(nContourSize);
-        var nPointsSpan = SliceNext(nPointsSize);
-        var flagSpan = SliceNext(flagSize);
-        var glyphSpan = SliceNext(glyphSize);
-        var compositeSpan = SliceNext(compositeSize);
-        var bboxSpan = SliceNext(bboxSize);
-        var instructionSpan = SliceNext(instructionSize);
+        var nContourSpan = SliceNext(nContourSize, "nContour");
+        var nPointsSpan = SliceNext(nPointsSize, "nPoints");
+        var flagSpan = SliceNext(flagSize, "flag");
+        var glyphSpan = SliceNext(glyphSize, "glyph");
+        var compositeSpan = SliceNext(compositeSize, "composite");
+        var bboxSpan = SliceNext(bboxSize, "bbox");
+        var instructionSpan = SliceNext(instructionSize, "instruction");
 
         int nContourPos = 0;
         int nPointsPos = 0;
@@ -394,6 +454,10 @@ public static class WoffDecoder
         int instructionPos = 0;
 
         int bitmapLen = (numGlyphs + 7) / 8;
+        if (bitmapLen > bboxSpan.Length)
+        {
+            throw new InvalidDataException("WOFF2 transformed glyf bbox bitmap truncated.");
+        }
         int bboxPos = bitmapLen;
 
         using var glyfOut = new MemoryStream();
@@ -402,23 +466,42 @@ public static class WoffDecoder
 
         for (int g = 0; g < numGlyphs; g++)
         {
+            if (glyfOut.Position > uint.MaxValue)
+            {
+                throw new InvalidDataException("WOFF2 reconstructed glyf table exceeds 4 GiB.");
+            }
             offsets[g] = (uint)glyfOut.Position;
+            if (nContourPos + 2 > nContourSpan.Length)
+            {
+                throw new InvalidDataException("WOFF2 transformed glyf nContour stream truncated.");
+            }
             short nContours = SfntBinaryHelpers.ReadInt16(nContourSpan, nContourPos);
             nContourPos += 2;
+            if (nContours < -1)
+            {
+                throw new InvalidDataException($"WOFF2 invalid glyph contour count {nContours}.");
+            }
 
             bool hasBbox = (bboxSpan[g >> 3] & (0x80 >> (g & 7))) != 0;
 
             if (nContours == 0)
             {
-                if (hasBbox) bboxPos += 8;
+                if (hasBbox)
+                {
+                    if (bboxPos + 8 > bboxSpan.Length)
+                    {
+                        throw new InvalidDataException("WOFF2 transformed glyf empty glyph bbox truncated.");
+                    }
+                    bboxPos += 8;
+                }
                 continue;
             }
 
             if (nContours == -1)
             {
-                if (!hasBbox)
+                if (!hasBbox || bboxPos + 8 > bboxSpan.Length)
                 {
-                    throw new InvalidDataException("WOFF2 composite glyph missing bbox.");
+                    throw new InvalidDataException("WOFF2 composite glyph missing or truncated bbox.");
                 }
 
                 short bxMin = SfntBinaryHelpers.ReadInt16(bboxSpan, bboxPos);
@@ -435,8 +518,17 @@ public static class WoffDecoder
                 WriteInt16Be(glyfOut, byMax);
 
                 bool haveInstructions = false;
+                int componentCount = 0;
                 while (true)
                 {
+                    if (++componentCount > MaxWoff2CompositeComponents)
+                    {
+                        throw new InvalidDataException("WOFF2 composite glyph exceeds component limit.");
+                    }
+                    if (compositePos + 4 > compositeSpan.Length)
+                    {
+                        throw new InvalidDataException("WOFF2 composite glyph stream truncated.");
+                    }
                     ushort compFlags = SfntBinaryHelpers.ReadUInt16(compositeSpan, compositePos);
                     compositePos += 2;
                     ushort glyphIndex = SfntBinaryHelpers.ReadUInt16(compositeSpan, compositePos);
@@ -451,6 +543,10 @@ public static class WoffDecoder
                     else if ((compFlags & 0x0040) != 0) xformBytes = 4;
                     else if ((compFlags & 0x0080) != 0) xformBytes = 8;
 
+                    if (compositePos + argBytes + xformBytes > compositeSpan.Length)
+                    {
+                        throw new InvalidDataException("WOFF2 composite glyph arguments truncated.");
+                    }
                     glyfOut.Write(compositeSpan.Slice(compositePos, argBytes + xformBytes));
                     compositePos += argBytes + xformBytes;
 
@@ -461,6 +557,10 @@ public static class WoffDecoder
                 if (haveInstructions)
                 {
                     int instrLen = Read255UInt16(glyphSpan, ref glyphPos);
+                    if (instructionPos + instrLen > instructionSpan.Length)
+                    {
+                        throw new InvalidDataException("WOFF2 composite glyph instructions truncated.");
+                    }
                     WriteUInt16Be(glyfOut, (ushort)instrLen);
                     glyfOut.Write(instructionSpan.Slice(instructionPos, instrLen));
                     instructionPos += instrLen;
@@ -475,6 +575,10 @@ public static class WoffDecoder
             for (int c = 0; c < nContours; c++)
             {
                 int count = Read255UInt16(nPointsSpan, ref nPointsPos);
+                if (count <= 0 || totalPoints + count > MaxWoff2GlyphPoints)
+                {
+                    throw new InvalidDataException($"WOFF2 glyph point count exceeds limit ({MaxWoff2GlyphPoints}) or is non-positive.");
+                }
                 totalPoints += count;
                 endPts[c] = (ushort)(totalPoints - 1);
             }
@@ -489,6 +593,10 @@ public static class WoffDecoder
 
             for (int p = 0; p < totalPoints; p++)
             {
+                if (flagPos >= flagSpan.Length)
+                {
+                    throw new InvalidDataException("WOFF2 transformed glyf flag stream truncated.");
+                }
                 byte rawFlag = flagSpan[flagPos++];
                 onCurve[p] = (rawFlag & 0x80) == 0;
                 int flag = rawFlag & 0x7F;
@@ -512,6 +620,10 @@ public static class WoffDecoder
             short gxMin = (short)minX, gyMin = (short)minY, gxMax = (short)maxX, gyMax = (short)maxY;
             if (hasBbox)
             {
+                if (bboxPos + 8 > bboxSpan.Length)
+                {
+                    throw new InvalidDataException("WOFF2 transformed glyf simple glyph bbox truncated.");
+                }
                 gxMin = SfntBinaryHelpers.ReadInt16(bboxSpan, bboxPos);
                 gyMin = SfntBinaryHelpers.ReadInt16(bboxSpan, bboxPos + 2);
                 gxMax = SfntBinaryHelpers.ReadInt16(bboxSpan, bboxPos + 4);
@@ -536,6 +648,10 @@ public static class WoffDecoder
             WriteUInt16Be(glyfOut, (ushort)simpleInstrLen);
             if (simpleInstrLen > 0)
             {
+                if (instructionPos + simpleInstrLen > instructionSpan.Length)
+                {
+                    throw new InvalidDataException("WOFF2 simple glyph instructions truncated.");
+                }
                 glyfOut.Write(instructionSpan.Slice(instructionPos, simpleInstrLen));
                 instructionPos += simpleInstrLen;
             }
@@ -603,20 +719,58 @@ public static class WoffDecoder
         return (glyfOut.ToArray(), locaBytes, indexFormat, xMins);
     }
 
+    private static byte ReadStreamByte(ReadOnlySpan<byte> span, ref int pos, string context)
+    {
+        if ((uint)pos >= (uint)span.Length)
+        {
+            throw new InvalidDataException($"Unexpected end of {context}.");
+        }
+        return span[pos++];
+    }
+
+    private static byte[] ReadStreamBounded(Stream stream, int maxBytes, string context)
+    {
+        byte[] chunk = ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            using var output = new MemoryStream();
+            long total = 0;
+            while (true)
+            {
+                int read = stream.Read(chunk, 0, chunk.Length);
+                if (read == 0)
+                {
+                    break;
+                }
+                total += read;
+                if (total > maxBytes)
+                {
+                    throw new InvalidDataException($"{context} exceeded maximum allowed decompressed size ({maxBytes} bytes).");
+                }
+                output.Write(chunk, 0, read);
+            }
+            return output.ToArray();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunk);
+        }
+    }
+
     private static (int dx, int dy) DecodeTriplet(int flag, ReadOnlySpan<byte> glyphSpan, ref int pos)
     {
         static int WithSign(int f, int absVal) => (f & 1) != 0 ? absVal : -absVal;
 
         if (flag < 10)
         {
-            byte b0 = glyphSpan[pos++];
+            byte b0 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
             int dy = WithSign(flag, ((flag & 14) << 7) + b0);
             return (0, dy);
         }
 
         if (flag < 20)
         {
-            byte b0 = glyphSpan[pos++];
+            byte b0 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
             int dx = WithSign(flag, (((flag - 10) & 14) << 7) + b0);
             return (dx, 0);
         }
@@ -624,7 +778,7 @@ public static class WoffDecoder
         if (flag < 84)
         {
             int f = flag - 20;
-            byte b0 = glyphSpan[pos++];
+            byte b0 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
             int dx = WithSign(flag, 1 + (f & 0x30) + (b0 >> 4));
             int dy = WithSign(flag >> 1, 1 + ((f & 0x0C) << 2) + (b0 & 0x0F));
             return (dx, dy);
@@ -633,8 +787,8 @@ public static class WoffDecoder
         if (flag < 120)
         {
             int f = flag - 84;
-            byte b0 = glyphSpan[pos++];
-            byte b1 = glyphSpan[pos++];
+            byte b0 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
+            byte b1 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
             int dx = WithSign(flag, 1 + ((f / 12) << 8) + b0);
             int dy = WithSign(flag >> 1, 1 + (((f % 12) >> 2) << 8) + b1);
             return (dx, dy);
@@ -642,19 +796,19 @@ public static class WoffDecoder
 
         if (flag < 124)
         {
-            byte b0 = glyphSpan[pos++];
-            byte b1 = glyphSpan[pos++];
-            byte b2 = glyphSpan[pos++];
+            byte b0 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
+            byte b1 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
+            byte b2 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
             int dx = WithSign(flag, 1 + (b0 << 4) + (b1 >> 4));
             int dy = WithSign(flag >> 1, 1 + ((b1 & 0x0F) << 8) + b2);
             return (dx, dy);
         }
 
         {
-            byte b0 = glyphSpan[pos++];
-            byte b1 = glyphSpan[pos++];
-            byte b2 = glyphSpan[pos++];
-            byte b3 = glyphSpan[pos++];
+            byte b0 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
+            byte b1 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
+            byte b2 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
+            byte b3 = ReadStreamByte(glyphSpan, ref pos, "WOFF2 triplet stream");
             int dx = WithSign(flag, (b0 << 8) + b1);
             int dy = WithSign(flag >> 1, (b2 << 8) + b3);
             return (dx, dy);
@@ -679,9 +833,17 @@ public static class WoffDecoder
         {
             return transformed;
         }
+        if (numGlyphs < numberOfHMetrics)
+        {
+            throw new InvalidDataException($"WOFF2 invalid hmtx metadata: numGlyphs ({numGlyphs}) < numberOfHMetrics ({numberOfHMetrics}).");
+        }
 
         int pos = 1;
         ushort[] advances = new ushort[numberOfHMetrics];
+        if (pos + numberOfHMetrics * 2 > transformed.Length)
+        {
+            throw new InvalidDataException("WOFF2 transformed hmtx advances truncated.");
+        }
         for (int i = 0; i < numberOfHMetrics; i++)
         {
             advances[i] = SfntBinaryHelpers.ReadUInt16(transformed, pos);
@@ -691,6 +853,10 @@ public static class WoffDecoder
         short[] lsbs = new short[numGlyphs];
         if (hasLsb)
         {
+            if (pos + numberOfHMetrics * 2 > transformed.Length)
+            {
+                throw new InvalidDataException("WOFF2 transformed hmtx LSBs truncated.");
+            }
             for (int i = 0; i < numberOfHMetrics; i++)
             {
                 lsbs[i] = SfntBinaryHelpers.ReadInt16(transformed, pos);
@@ -707,6 +873,11 @@ public static class WoffDecoder
 
         if (hasLeftSideBearingTail)
         {
+            int tailCount = numGlyphs - numberOfHMetrics;
+            if (pos + tailCount * 2 > transformed.Length)
+            {
+                throw new InvalidDataException("WOFF2 transformed hmtx LSB tail truncated.");
+            }
             for (int i = numberOfHMetrics; i < numGlyphs; i++)
             {
                 lsbs[i] = SfntBinaryHelpers.ReadInt16(transformed, pos);
@@ -721,7 +892,8 @@ public static class WoffDecoder
             }
         }
 
-        byte[] hmtx = new byte[numberOfHMetrics * 4 + (numGlyphs - numberOfHMetrics) * 2];
+        int hmtxLen = checked(numberOfHMetrics * 4 + (numGlyphs - numberOfHMetrics) * 2);
+        byte[] hmtx = new byte[hmtxLen];
         for (int i = 0; i < numberOfHMetrics; i++)
         {
             SfntBinaryHelpers.WriteUInt16(hmtx, i * 4, advances[i]);
@@ -742,6 +914,10 @@ public static class WoffDecoder
         uint accum = 0;
         for (int i = 0; i < 5; i++)
         {
+            if ((uint)offset >= (uint)data.Length)
+            {
+                throw new InvalidDataException("Truncated UIntBase128 in WOFF2.");
+            }
             byte b = data[offset++];
             if (i == 0 && b == 0x80)
             {
@@ -762,20 +938,24 @@ public static class WoffDecoder
 
     private static int Read255UInt16(ReadOnlySpan<byte> data, ref int pos)
     {
-        byte code = data[pos++];
+        byte code = ReadStreamByte(data, ref pos, "WOFF2 255UInt16");
         if (code == 253)
         {
+            if (pos + 2 > data.Length)
+            {
+                throw new InvalidDataException("Truncated WOFF2 255UInt16 value.");
+            }
             ushort val = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(pos, 2));
             pos += 2;
             return val;
         }
         if (code == 255)
         {
-            return 253 + data[pos++];
+            return 253 + ReadStreamByte(data, ref pos, "WOFF2 255UInt16");
         }
         if (code == 254)
         {
-            return 506 + data[pos++];
+            return 506 + ReadStreamByte(data, ref pos, "WOFF2 255UInt16");
         }
         return code;
     }

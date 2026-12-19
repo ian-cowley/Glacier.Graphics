@@ -32,7 +32,7 @@ public static class LineStroker
     {
         if (path == null) throw new ArgumentNullException(nameof(path));
         var result = new VectorPath();
-        if (strokeWidth <= 0f) return result;
+        if (!float.IsFinite(strokeWidth) || strokeWidth <= 0f || !float.IsFinite(miterLimit)) return result;
 
         float halfWidth = strokeWidth * 0.5f;
         var contours = path.Flatten(0.25f);
@@ -298,6 +298,8 @@ public static class LineStroker
         }
     }
 
+    private const int MaxDashIterationsPerSegment = 4096;
+
     private static void StrokeDashedContour(
         VectorPath outPath,
         List<PointF> contour,
@@ -309,13 +311,17 @@ public static class LineStroker
         float miterLimit,
         ScratchBuffers scratch)
     {
-        if (contour.Count < 2 || dashPattern.Length == 0) return;
+        if (contour.Count < 2 || dashPattern.Length == 0 || !float.IsFinite(dashPhase)) return;
 
         float patternLen = 0f;
         for (int i = 0; i < dashPattern.Length; i++)
-            patternLen += dashPattern[i];
+        {
+            float d = dashPattern[i];
+            if (!float.IsFinite(d) || d <= 0f) return;
+            patternLen += d;
+        }
 
-        if (patternLen <= 0f) return;
+        if (!float.IsFinite(patternLen) || patternLen <= 0f) return;
 
         float phase = dashPhase % patternLen;
         if (phase < 0f) phase += patternLen;
@@ -352,9 +358,14 @@ public static class LineStroker
 
             PointF dir = (curr - prev) / segLen;
             float segDist = 0f;
+            int dashIters = 0;
 
             while (segDist < segLen)
             {
+                if (++dashIters > MaxDashIterationsPerSegment)
+                {
+                    break;
+                }
                 float needed = dashRem;
                 float available = segLen - segDist;
 
@@ -369,7 +380,12 @@ public static class LineStroker
                 }
                 else
                 {
-                    segDist += needed;
+                    float nextDist = segDist + needed;
+                    if (!float.IsFinite(nextDist) || nextDist <= segDist)
+                    {
+                        break;
+                    }
+                    segDist = nextDist;
                     PointF splitPt = prev + dir * segDist;
 
                     if (isDraw)
