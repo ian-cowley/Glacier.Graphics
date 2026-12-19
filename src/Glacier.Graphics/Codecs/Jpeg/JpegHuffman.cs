@@ -19,7 +19,14 @@ public sealed class JpegHuffmanTable
 
     public void Initialize(ReadOnlySpan<byte> bits, ReadOnlySpan<byte> values)
     {
-        bits.CopyTo(Bits);
+        if (bits.Length < 16)
+            throw new FormatException("JPEG Huffman bits table must have 16 entries.");
+        int totalSymbols = 0;
+        for (int i = 0; i < 16; i++) totalSymbols += bits[i];
+        if (totalSymbols > values.Length)
+            throw new FormatException("JPEG Huffman symbol table is shorter than declared bit counts.");
+
+        bits.Slice(0, 16).CopyTo(Bits);
         Values = values.ToArray();
 
         Array.Fill(_lookup, (short)-1);
@@ -78,15 +85,17 @@ public sealed class JpegHuffmanTable
         }
 
         // Slow multi-bit traversal
-        int code = reader.ReadBit();
+        int code = 0;
         for (int len = 1; len <= 16; len++)
         {
+            code = (code << 1) | reader.ReadBit();
             if (code <= _maxCode[len] && _maxCode[len] >= 0)
             {
                 int index = code + _valOffset[len];
+                if ((uint)index >= (uint)Values.Length)
+                    throw new FormatException("Corrupt JPEG Huffman symbol index.");
                 return Values[index];
             }
-            code = (code << 1) | reader.ReadBit();
         }
 
         throw new FormatException("Corrupt JPEG Huffman code.");
@@ -143,6 +152,7 @@ public sealed class JpegBitReader
 
     public int ReadSignedBits(int count)
     {
+        if (count <= 0) return 0;
         int val = ReadBits(count);
         // Extend sign bit for JPEG DCT coefficients
         if (val < (1 << (count - 1)))

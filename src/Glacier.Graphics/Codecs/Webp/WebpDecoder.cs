@@ -1,6 +1,7 @@
 namespace Glacier.Graphics.Codecs.Webp;
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
@@ -15,6 +16,9 @@ using Glacier.Graphics.Raster;
 public static class WebpDecoder
 {
     private const long MaxImagePixels = 128_000_000L;
+    private const int MaxStreamBytes = 128 * 1024 * 1024;
+    private const int MaxTransforms = 4;
+    private const int MaxMetaHuffmanGroups = 4096;
     private const int NumLiteralCodes = 256;
     private const int NumLengthCodes = 24;
     private const int NumDistanceCodes = 40;
@@ -34,17 +38,36 @@ public static class WebpDecoder
         ArgumentNullException.ThrowIfNull(stream);
         if (stream is MemoryStream ms && ms.TryGetBuffer(out ArraySegment<byte> seg))
         {
-            int pos = (int)ms.Position;
-            return Decode(new ReadOnlyMemory<byte>(seg.Array, seg.Offset + pos, seg.Count - pos));
+            long pos = ms.Position;
+            if (pos < 0 || pos > seg.Count)
+                throw new InvalidDataException("Invalid WebP stream position.");
+            return Decode(new ReadOnlyMemory<byte>(seg.Array, seg.Offset + (int)pos, seg.Count - (int)pos));
         }
 
-        using var copy = new MemoryStream();
-        stream.CopyTo(copy);
-        if (copy.TryGetBuffer(out ArraySegment<byte> copiedSeg))
+        byte[] chunk = ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
-            return Decode(new ReadOnlyMemory<byte>(copiedSeg.Array, copiedSeg.Offset, (int)copy.Length));
+            using var copy = new MemoryStream();
+            long total = 0;
+            while (true)
+            {
+                int read = stream.Read(chunk, 0, chunk.Length);
+                if (read == 0) break;
+                total += read;
+                if (total > MaxStreamBytes)
+                    throw new InvalidDataException($"WebP stream exceeds maximum allowed size ({MaxStreamBytes} bytes).");
+                copy.Write(chunk, 0, read);
+            }
+            if (copy.TryGetBuffer(out ArraySegment<byte> copiedSeg))
+            {
+                return Decode(new ReadOnlyMemory<byte>(copiedSeg.Array, copiedSeg.Offset, (int)copy.Length));
+            }
+            return Decode(copy.ToArray().AsMemory());
         }
-        return Decode(copy.ToArray().AsMemory());
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunk);
+        }
     }
 
     public static LinearFramebuffer Decode(ReadOnlyMemory<byte> webpData)
@@ -109,11 +132,20 @@ public static class WebpDecoder
         var reader = new Vp8lBitReader(payload.Slice(5));
 
         var transforms = new List<Vp8lTransform>(4);
+        int seenTransforms = 0;
         int currentWidth = width;
 
         while (reader.ReadBits(1) == 1)
         {
+            if (transforms.Count >= MaxTransforms)
+                throw new InvalidDataException($"VP8L stream exceeds maximum allowed transforms ({MaxTransforms}).");
+
             int transformType = reader.ReadBits(2);
+            int bit = 1 << transformType;
+            if ((seenTransforms & bit) != 0)
+                throw new InvalidDataException($"VP8L stream contains duplicate transform type {transformType}.");
+            seenTransforms |= bit;
+
             switch (transformType)
             {
                 case 0: // Predictor
@@ -231,6 +263,8 @@ public static class WebpDecoder
                 if (g > maxGroup) maxGroup = g;
             }
             numGroups = maxGroup + 1;
+            if (numGroups > MaxMetaHuffmanGroups)
+                throw new InvalidDataException($"VP8L meta-Huffman group count {numGroups} exceeds limit ({MaxMetaHuffmanGroups}).");
         }
 
         int greenAlphabetSize = NumLiteralCodes + NumLengthCodes + (colorCache != null ? colorCache.Length : 0);
@@ -284,7 +318,11 @@ public static class WebpDecoder
                 int distCode = DecodeLz77Value(ref reader, distSym);
 
                 int dist;
-                if (distCode <= 120)
+                if (distCode < 1)
+                {
+                    throw new InvalidDataException($"VP8L invalid LZ77 distance code {distCode}.");
+                }
+                else if (distCode <= 120)
                 {
                     var (dx, dy) = Vp8lCodecHelpers.DistanceMap[distCode - 1];
                     dist = dx + dy * width;
@@ -703,6 +741,8 @@ public static class WebpDecoder
                         }
                     }
                     code += count;
+                    if (code > (1 << len))
+                        throw new InvalidDataException("VP8L Huffman table is oversubscribed.");
                     maxCode[len] = code - 1;
                 }
                 else

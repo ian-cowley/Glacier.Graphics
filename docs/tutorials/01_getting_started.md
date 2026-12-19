@@ -73,5 +73,6 @@ File.WriteAllBytes("scene.pdf", doc.Save());
 
 ## Step 3: Explore Further
 
+- Read [Tutorial 02: v2.0.0 Deep Dive](02_v2_deep_dive.md) for `VectorCommandBuffer`, `GpuTileComputeRasterizer`, `OpenTypeShaper`, `SvgGraphicsCanvas`, RFC 2083 PNG options, `JpegEncoder`, and lossless `VP8L` WebP.
 - Read [`docs/manual.md`](../manual.md) for `TileComputeRasterizer`, `VectorCommandBuffer`, `GpuTileComputeRasterizer`, `OpenTypeShaper`, `WebpEncoder`/`WebpDecoder`, `JpegEncoder`/`JpegDecoder`, and `TinyPdfCreate.Markdown`.
 - Read [`docs/benchmarks.md`](../benchmarks.md) to run the Release SIMD, codec, and export benchmarks locally.

@@ -587,9 +587,10 @@ public static class OpenTypeShaper
             if (class1 < 0 || class1 >= class1Count || class2 < 0 || class2 >= class2Count) return false;
 
             int pairSize = size1 + size2;
-            int cellOffset = subOffset + 16 + ((class1 * class2Count + class2) * pairSize);
-            if (cellOffset + pairSize <= gpos.Length)
+            long cellOffsetLong = (long)subOffset + 16L + (((long)class1 * class2Count + class2) * pairSize);
+            if (cellOffsetLong >= 0 && cellOffsetLong + pairSize <= gpos.Length)
             {
+                int cellOffset = (int)cellOffsetLong;
                 v1 = ReadValueRecord(gpos, cellOffset, valueFormat1);
                 v2 = ReadValueRecord(gpos, cellOffset + size1, valueFormat2);
                 return true;
