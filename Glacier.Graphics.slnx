@@ -8,4 +8,7 @@
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/Glacier.Graphics.Benchmarks/Glacier.Graphics.Benchmarks.csproj" />
   </Folder>
+  <Folder Name="/fuzz/">
+    <Project Path="fuzz/Glacier.Graphics.Fuzz/Glacier.Graphics.Fuzz.csproj" />
+  </Folder>
 </Solution>

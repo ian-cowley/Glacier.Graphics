@@ -29,3 +29,10 @@ TestResults/
 *.vault
 secrets.json
 !.env.example
+
+# Fuzzing & mutation testing local outputs
+fuzz-out/
+fuzz-corpus/
+fuzz-artifacts/
+.tools/
+StrykerOutput/
