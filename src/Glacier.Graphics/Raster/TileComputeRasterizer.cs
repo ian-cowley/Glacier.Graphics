@@ -59,11 +59,40 @@ public sealed class TileComputeRasterizer
         VectorPath path,
         Rgba32 color,
         WindingRule rule = WindingRule.NonZero)
+        => Rasterize(framebuffer, path, color, rule, clipRect: null);
+
+    public void Rasterize(
+        LinearFramebuffer framebuffer,
+        VectorPath path,
+        Rgba32 color,
+        WindingRule rule,
+        RectF? clipRect)
     {
         if (framebuffer == null || path == null || path.PointCount < 3 || color.A == 0) return;
 
-        int tilesX = (framebuffer.Width + TileSize - 1) / TileSize;
-        int tilesY = (framebuffer.Height + TileSize - 1) / TileSize;
+        int clipMinX = 0;
+        int clipMinY = 0;
+        int clipMaxX = framebuffer.Width;
+        int clipMaxY = framebuffer.Height;
+
+        if (clipRect.HasValue)
+        {
+            RectF clip = clipRect.Value;
+            if (!(clip.Width > 0f && clip.Height > 0f) ||
+                float.IsNaN(clip.Left) || float.IsNaN(clip.Top) || float.IsNaN(clip.Right) || float.IsNaN(clip.Bottom))
+            {
+                return;
+            }
+
+            clipMinX = (int)MathF.Floor(Math.Clamp(clip.Left, 0f, framebuffer.Width));
+            clipMinY = (int)MathF.Floor(Math.Clamp(clip.Top, 0f, framebuffer.Height));
+            clipMaxX = (int)MathF.Ceiling(Math.Clamp(clip.Right, 0f, framebuffer.Width));
+            clipMaxY = (int)MathF.Ceiling(Math.Clamp(clip.Bottom, 0f, framebuffer.Height));
+            if (clipMaxX <= clipMinX || clipMaxY <= clipMinY) return;
+        }
+
+        int tilesX = (int)(((long)framebuffer.Width + TileSize - 1) / TileSize);
+        int tilesY = (int)(((long)framebuffer.Height + TileSize - 1) / TileSize);
         int totalTiles = tilesX * tilesY;
         if (totalTiles <= 0) return;
 
@@ -236,18 +265,27 @@ public sealed class TileComputeRasterizer
                 int startPixelX = tileX * TileSize;
                 int startPixelY = tileY * TileSize;
 
+                if (startPixelX + TileSize <= clipMinX || startPixelX >= clipMaxX ||
+                    startPixelY + TileSize <= clipMinY || startPixelY >= clipMaxY)
+                {
+                    return;
+                }
+
                 if (cls == TileClassification.Full)
                 {
-                    for (int py = 0; py < TileSize; py++)
+                    int pyStart = Math.Max(0, clipMinY - startPixelY);
+                    int pyEnd = Math.Min(TileSize, clipMaxY - startPixelY);
+                    int pxStart = Math.Max(0, clipMinX - startPixelX);
+                    int pxEnd = Math.Min(TileSize, clipMaxX - startPixelX);
+
+                    for (int py = pyStart; py < pyEnd; py++)
                     {
                         int y = startPixelY + py;
-                        if (y >= framebuffer.Height) break;
                         var row = framebuffer.GetRowSpan(y);
 
-                        for (int px = 0; px < TileSize; px++)
+                        for (int px = pxStart; px < pxEnd; px++)
                         {
                             int x = startPixelX + px;
-                            if (x >= framebuffer.Width) break;
                             ColorBlend.BlendPixel(ref row[x], color, 1.0f);
                         }
                     }
@@ -256,7 +294,7 @@ public sealed class TileComputeRasterizer
 
                 ReadOnlySpan<int> tileSegs = flatSegIndices.AsSpan(segOffsets[i], segCounts[i]);
                 ReadOnlySpan<int> tileBackdrops = flatBackdropIndices.AsSpan(backdropOffsets[i], backdropCounts[i]);
-                EvaluateComplexTile(framebuffer, segArray, tileSegs, tileBackdrops, startPixelX, startPixelY, color, rule);
+                EvaluateComplexTile(framebuffer, segArray, tileSegs, tileBackdrops, startPixelX, startPixelY, color, rule, clipMinX, clipMinY, clipMaxX, clipMaxY);
             });
         }
         finally
@@ -282,7 +320,11 @@ public sealed class TileComputeRasterizer
         int startPixelX,
         int startPixelY,
         Rgba32 color,
-        WindingRule rule)
+        WindingRule rule,
+        int clipMinX,
+        int clipMinY,
+        int clipMaxX,
+        int clipMaxY)
     {
         Span<float> coverageDeltas = stackalloc float[TileSize + 1];
         Span<float> areaDeltas = stackalloc float[TileSize + 1];
@@ -290,7 +332,8 @@ public sealed class TileComputeRasterizer
         for (int py = 0; py < TileSize; py++)
         {
             int y = startPixelY + py;
-            if (y >= fb.Height) break;
+            if (y >= clipMaxY) break;
+            if (y < clipMinY) continue;
 
             coverageDeltas.Clear();
             areaDeltas.Clear();
@@ -345,10 +388,12 @@ public sealed class TileComputeRasterizer
             for (int px = 0; px < TileSize; px++)
             {
                 int x = startPixelX + px;
-                if (x >= fb.Width) break;
+                if (x >= clipMaxX) break;
 
                 float pixelArea = accumCoverage + areaDeltas[px];
                 accumCoverage += coverageDeltas[px];
+
+                if (x < clipMinX) continue;
 
                 float alpha = rule switch
                 {

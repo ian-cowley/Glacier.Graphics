@@ -16,8 +16,8 @@
 
     <!-- NuGet Package Properties -->
     <PackageId>Glacier.Graphics</PackageId>
-    <Version>2.0.0</Version>
-    <PackageReleaseNotes>v2.0.0: Full RFC 2083 PNG codec (1/2/4/8/16-bit, palette, grayscale, Adam7), baseline JpegEncoder, lossless WebP (VP8L) codec, zero-copy ReadOnlyMemory paths, tile-compute VectorCommandBuffer + GPU compute rasterizer bridge, OpenType kern/GPOS/GSUB shaping, and SvgGraphicsCanvas.</PackageReleaseNotes>
+    <Version>2.0.1</Version>
+    <PackageReleaseNotes>v2.0.1: Added optional non-breaking CpuRasterizerMode (ScanlineSimd default, TileCompute, SparseStripRle) on CpuGraphicsCanvas with clip-rect support on TileComputeRasterizer; added sparse-strip RLE IR, subgroup prefix-sum kernels, and SPIR-V 1.3 modules; fixed WoffDecoder to wrap BrotliStream InvalidOperationException as InvalidDataException.</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
     <Description>Pure C# .NET 10 hardware-accelerated 2D vector graphics, analytical tile/CPU rasterizer, tile-compute GPU bridge, OpenType shaping, SVG/PDF 1.7 export, and SIMD PNG/JPEG/WebP codecs.</Description>

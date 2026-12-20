@@ -7,6 +7,21 @@ using Glacier.Graphics.Text;
 using Glacier.Graphics.Vector;
 
 /// <summary>
+/// Selects the software rasterizer backend used by <see cref="CpuGraphicsCanvas"/>.
+/// </summary>
+public enum CpuRasterizerMode
+{
+    /// <summary>Multi-threaded SIMD scanline prefix-sum rasterizer (default).</summary>
+    ScanlineSimd = 0,
+
+    /// <summary>16x16 analytical tile-compute CPU rasterizer.</summary>
+    TileCompute = 1,
+
+    /// <summary>4x4 Vello-style sparse-strip RLE rasterizer with subgroup prefix-sum compaction.</summary>
+    SparseStripRle = 2
+}
+
+/// <summary>
 /// High-throughput software rasterization canvas implementing IGraphicsCanvas.
 /// Backed by LinearFramebuffer, multi-core SIMD rasterizer, and dynamic font atlas.
 /// </summary>
@@ -15,6 +30,9 @@ public sealed class CpuGraphicsCanvas : IGraphicsCanvas
     private readonly LinearFramebuffer _framebuffer;
     private readonly bool _ownsFramebuffer;
     private readonly CpuRasterizer _rasterizer = new();
+    private TileComputeRasterizer? _tileRasterizer;
+    private SparseStripRasterizer? _sparseStripRasterizer;
+    private CpuRasterizerMode _rasterizerMode;
     private readonly GlyphAtlas _atlas = new();
 
     private readonly Stack<CanvasState> _stateStack = new();
@@ -31,8 +49,24 @@ public sealed class CpuGraphicsCanvas : IGraphicsCanvas
     public int Height => _framebuffer.Height;
     public LinearFramebuffer Framebuffer => _framebuffer;
 
-    public CpuGraphicsCanvas(int width, int height)
+    /// <summary>
+    /// Gets or sets the software rasterizer backend used for <see cref="FillPath"/> and <see cref="DrawPath"/>.
+    /// Defaults to <see cref="CpuRasterizerMode.ScanlineSimd"/>.
+    /// </summary>
+    public CpuRasterizerMode RasterizerMode
     {
+        get => _rasterizerMode;
+        set => _rasterizerMode = ValidateRasterizerMode(value);
+    }
+
+    public CpuGraphicsCanvas(int width, int height)
+        : this(width, height, CpuRasterizerMode.ScanlineSimd)
+    {
+    }
+
+    public CpuGraphicsCanvas(int width, int height, CpuRasterizerMode rasterizerMode)
+    {
+        _rasterizerMode = ValidateRasterizerMode(rasterizerMode);
         _framebuffer = new LinearFramebuffer(width, height);
         _ownsFramebuffer = true;
         _currentState = new CanvasState
@@ -43,7 +77,13 @@ public sealed class CpuGraphicsCanvas : IGraphicsCanvas
     }
 
     public CpuGraphicsCanvas(LinearFramebuffer framebuffer)
+        : this(framebuffer, CpuRasterizerMode.ScanlineSimd)
     {
+    }
+
+    public CpuGraphicsCanvas(LinearFramebuffer framebuffer, CpuRasterizerMode rasterizerMode)
+    {
+        _rasterizerMode = ValidateRasterizerMode(rasterizerMode);
         _framebuffer = framebuffer ?? throw new ArgumentNullException(nameof(framebuffer));
         _ownsFramebuffer = false;
         _currentState = new CanvasState
@@ -79,7 +119,7 @@ public sealed class CpuGraphicsCanvas : IGraphicsCanvas
 
         // Use EvenOdd winding so self-intersecting stroke polygons (e.g. fast-oscillating
         // signal lines) render as thin strokes rather than solid filled regions.
-        _rasterizer.FillPath(_framebuffer, stroked, paint.Color, WindingRule.EvenOdd, (RectF?)_currentState.Clip);
+        RasterizePath(stroked, paint.Color, WindingRule.EvenOdd);
     }
 
     public void FillPath(in VectorPath path, in Paint paint)
@@ -94,7 +134,34 @@ public sealed class CpuGraphicsCanvas : IGraphicsCanvas
             effectivePath.Transform(_currentState.Transform);
         }
 
-        _rasterizer.FillPath(_framebuffer, effectivePath, paint.Color, effectivePath.FillRule, (RectF?)_currentState.Clip);
+        RasterizePath(effectivePath, paint.Color, effectivePath.FillRule);
+    }
+
+    private void RasterizePath(VectorPath path, Rgba32 color, WindingRule rule)
+    {
+        switch (_rasterizerMode)
+        {
+            case CpuRasterizerMode.ScanlineSimd:
+                _rasterizer.FillPath(_framebuffer, path, color, rule, (RectF?)_currentState.Clip);
+                break;
+            case CpuRasterizerMode.TileCompute:
+                (_tileRasterizer ??= new TileComputeRasterizer())
+                    .Rasterize(_framebuffer, path, color, rule, (RectF?)_currentState.Clip);
+                break;
+            case CpuRasterizerMode.SparseStripRle:
+                (_sparseStripRasterizer ??= new SparseStripRasterizer())
+                    .Rasterize(_framebuffer, path, color, rule, 0.25f, (RectF?)_currentState.Clip);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(RasterizerMode), _rasterizerMode, "Unsupported CPU rasterizer mode.");
+        }
+    }
+
+    private static CpuRasterizerMode ValidateRasterizerMode(CpuRasterizerMode mode)
+    {
+        if (mode is not (CpuRasterizerMode.ScanlineSimd or CpuRasterizerMode.TileCompute or CpuRasterizerMode.SparseStripRle))
+            throw new ArgumentOutOfRangeException(nameof(mode), mode, "Unsupported CPU rasterizer mode.");
+        return mode;
     }
 
     public void DrawText(ReadOnlySpan<char> text, float x, float y, in Font font, in Paint paint)
