@@ -4,6 +4,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Glacier.Graphics.Compute;
 using Glacier.Graphics.Vector;
@@ -246,24 +247,83 @@ public sealed class SparseStripRasterizer
                             int nextTx = segCursor < rowCount ? Math.Min(sortedBuf[segCursor].TileX, tilesX) : tilesX;
                             if (nextTx > tx)
                             {
-                                FlushOpenStrip(strips, ref stripStartX, stripY, stripAlphaStart, ref stripWidthPx, stripFillGap);
+                                int gapStartX = tx * TileWidth;
+                                int gapEndX = Math.Min(nextTx * TileWidth, width);
 
-                                uint gapRowMask = ComputeSolidRowMask(rowBackdrop, rowsInStrip, rule);
-                                if (gapRowMask != 0)
+                                bool hasPartial = false;
+                                uint gapSolidMask = 0;
+                                uint gapUniformCol = 0;
+                                if (gapEndX > gapStartX)
                                 {
-                                    int gapStartX = tx * TileWidth;
-                                    int gapEndX = Math.Min(nextTx * TileWidth, width);
-                                    if (gapEndX > gapStartX)
+                                    byte a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+                                    for (int r = 0; r < rowsInStrip; r++)
                                     {
-                                        uint gapLen = (uint)(gapEndX - gapStartX);
-                                        EmitOrCoalesceSolidRun(runs, (uint)gapStartX, (uint)stripY, gapLen, gapRowMask, ref solidRunCount);
-                                        solidPixels += (long)gapLen * CountBits(gapRowMask);
-                                        prevGapWasFilled = gapRowMask == fullRowMask;
+                                        byte a = (byte)Math.Clamp((int)MathF.Round(EvaluateAlpha((float)rowBackdrop[r], rule) * 255.0f), 0, 255);
+                                        if (a == 255) gapSolidMask |= 1u << r;
+                                        else if (a > 0) hasPartial = true;
+
+                                        switch (r)
+                                        {
+                                            case 0: a0 = a; break;
+                                            case 1: a1 = a; break;
+                                            case 2: a2 = a; break;
+                                            case 3: a3 = a; break;
+                                        }
                                     }
+
+                                    if (hasPartial)
+                                    {
+                                        gapUniformCol = SparseStripScene.PackColumn(a0, a1, a2, a3);
+                                    }
+                                }
+
+                                if (hasPartial)
+                                {
+                                    uint gapLen = (uint)(gapEndX - gapStartX);
+                                    int maxAlphaCols = (int)Math.Min((long)Array.MaxLength, SparseRleRunGpu.OffsetMask);
+                                    if ((ulong)alphaColumns.Count + gapLen > (ulong)maxAlphaCols)
+                                    {
+                                        throw new InvalidOperationException(
+                                            $"Sparse-strip RLE alpha buffer would exceed maximum capacity ({maxAlphaCols}) while emitting a partial-alpha gap of width {gapLen}.");
+                                    }
+
+                                    uint colOffset = checked((uint)alphaColumns.Count);
+                                    int gapLenInt = (int)gapLen;
+                                    CollectionsMarshal.SetCount(alphaColumns, alphaColumns.Count + gapLenInt);
+                                    CollectionsMarshal.AsSpan(alphaColumns).Slice((int)colOffset, gapLenInt).Fill(gapUniformCol);
+
+                                    if (stripStartX >= 0 && stripStartX + (int)stripWidthPx == gapStartX)
+                                    {
+                                        stripWidthPx += gapLen;
+                                    }
+                                    else
+                                    {
+                                        FlushOpenStrip(strips, ref stripStartX, stripY, stripAlphaStart, ref stripWidthPx, stripFillGap);
+                                        stripStartX = gapStartX;
+                                        stripAlphaStart = colOffset;
+                                        stripWidthPx = gapLen;
+                                        stripFillGap = prevGapWasFilled;
+                                    }
+
+                                    EmitOrCoalesceAlphaRun(runs, (uint)gapStartX, (uint)stripY, gapLen, colOffset, ref alphaRunCount);
+                                    alphaPixels += (long)gapLen * rowsInStrip;
+                                    prevGapWasFilled = false;
                                 }
                                 else
                                 {
-                                    prevGapWasFilled = false;
+                                    FlushOpenStrip(strips, ref stripStartX, stripY, stripAlphaStart, ref stripWidthPx, stripFillGap);
+
+                                    if (gapSolidMask != 0)
+                                    {
+                                        uint gapLen = (uint)(gapEndX - gapStartX);
+                                        EmitOrCoalesceSolidRun(runs, (uint)gapStartX, (uint)stripY, gapLen, gapSolidMask, ref solidRunCount);
+                                        solidPixels += (long)gapLen * CountBits(gapSolidMask);
+                                        prevGapWasFilled = gapSolidMask == fullRowMask;
+                                    }
+                                    else
+                                    {
+                                        prevGapWasFilled = false;
+                                    }
                                 }
 
                                 tx = nextTx;
@@ -627,20 +687,6 @@ public sealed class SparseStripRasterizer
             ? Math.Clamp(MathF.Abs(pixelArea - 2.0f * MathF.Round(pixelArea * 0.5f)), 0f, 1f)
             : Math.Clamp(MathF.Abs(pixelArea), 0f, 1f);
         return alpha > 0.001f ? alpha : 0f;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static uint ComputeSolidRowMask(ReadOnlySpan<double> rowBackdrop, int rowsInStrip, WindingRule rule)
-    {
-        uint mask = 0;
-        for (int r = 0; r < rowsInStrip; r++)
-        {
-            if (EvaluateAlpha((float)rowBackdrop[r], rule) >= 0.999f)
-            {
-                mask |= 1u << r;
-            }
-        }
-        return mask;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
