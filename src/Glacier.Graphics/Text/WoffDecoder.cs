@@ -737,7 +737,15 @@ public static class WoffDecoder
             long total = 0;
             while (true)
             {
-                int read = stream.Read(chunk, 0, chunk.Length);
+                int read;
+                try
+                {
+                    read = stream.Read(chunk, 0, chunk.Length);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    throw new InvalidDataException($"{context} is corrupted.", ex);
+                }
                 if (read == 0)
                 {
                     break;

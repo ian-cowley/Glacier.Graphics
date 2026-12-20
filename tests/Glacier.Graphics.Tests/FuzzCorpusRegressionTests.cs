@@ -164,4 +164,14 @@ public sealed class FuzzCorpusRegressionTests
 
         Assert.Throws<InvalidDataException>(() => WoffDecoder.DecodeWoff2(woff2));
     }
+
+    [Fact]
+    public void Woff2_CorruptBrotliPayload_ThrowsInvalidDataExceptionNotInvalidOperationException()
+    {
+        // Regression from SharpFuzz/libFuzzer: BrotliStream threw InvalidOperationException on corrupt payload.
+        byte[] payload = Convert.FromBase64String(
+            "d09GJzIAAAA0AAEAAAAAAEAAAAAAAAAOKgABAAAAAAAAAAAAAAAAAQAAAP////8AgAEAAAAAAP////8AgIABBgAAAA==");
+
+        Assert.Throws<InvalidDataException>(() => WoffDecoder.DecodeWoff2(payload));
+    }
 }
