@@ -231,6 +231,120 @@ public sealed class SparseStripAndSubgroupTests
         AssertFramebuffersClose(tileFb, sparseFb, maxChannelDelta: 1);
     }
 
+    [Fact]
+    public void SparseStripRasterizer_PreservesPartialAlphaBackdropGaps_OnFractionalBorders()
+    {
+        var sparse = new SparseStripRasterizer();
+        var tile = new TileComputeRasterizer();
+        var borderColor = new Rgba32(148, 163, 184, 255);
+        var bg = new Rgba32(36, 44, 62, 255);
+
+        // 1a. 1px-stroked horizontal rectangle at fractional Y (y = 27.5f, width = 200px):
+        //     matches TileComputeRasterizer within <= 2 premultiplied RGBA with zero dropped border pixels.
+        var strokedRect = new VectorPath();
+        strokedRect.AddRect(20f, 27.5f, 200f, 28f);
+        var strokedPath = LineStroker.Stroke(strokedRect, 1f);
+
+        SparseStripScene strokeScene = sparse.BuildScene(strokedPath, 260, 80);
+        AssertStripSceneInvariants(strokeScene);
+
+        using var sparseStrokeFb = new LinearFramebuffer(260, 80);
+        using var tileStrokeFb = new LinearFramebuffer(260, 80);
+        sparseStrokeFb.Clear(bg);
+        tileStrokeFb.Clear(bg);
+
+        sparse.ExecuteScene(sparseStrokeFb, strokeScene, borderColor);
+        tile.Rasterize(tileStrokeFb, strokedPath, borderColor);
+        AssertFramebuffersClose(tileStrokeFb, sparseStrokeFb, maxChannelDelta: 2);
+        Assert.NotEqual(bg, sparseStrokeFb.GetPixel(120, 27));
+        Assert.NotEqual(bg, sparseStrokeFb.GetPixel(120, 55));
+
+        // 1b. 1px-stroked horizontal rectangle at integer Y (y = 27.0f, width = 200px):
+        //     stroke spans [26.5, 27.5] and [54.5, 55.5], producing 0.5-coverage empty gaps where active.Count == 0.
+        var halfCovRect = new VectorPath();
+        halfCovRect.AddRect(20f, 27.0f, 200f, 28f);
+        var halfCovPath = LineStroker.Stroke(halfCovRect, 1f);
+
+        SparseStripScene halfCovScene = sparse.BuildScene(halfCovPath, 260, 80);
+        AssertStripSceneInvariants(halfCovScene);
+        Assert.True(halfCovScene.Metrics.AlphaRunCount > 0);
+
+        using var sparseHalfFb = new LinearFramebuffer(260, 80);
+        using var tileHalfFb = new LinearFramebuffer(260, 80);
+        sparseHalfFb.Clear(bg);
+        tileHalfFb.Clear(bg);
+
+        sparse.ExecuteScene(sparseHalfFb, halfCovScene, borderColor);
+        tile.Rasterize(tileHalfFb, halfCovPath, borderColor);
+        AssertFramebuffersClose(tileHalfFb, sparseHalfFb, maxChannelDelta: 2);
+
+        // Confirm mid-span top/bottom 0.5-coverage borders blended strictly between bg and borderColor.
+        foreach (int y in new[] { 26, 27, 54, 55 })
+        {
+            Rgba32 px = sparseHalfFb.GetPixel(120, y);
+            Assert.NotEqual(bg, px);
+            Assert.NotEqual(borderColor, px);
+        }
+
+        // 2. Partial-alpha row adjacent to full-255 solid rows in the SAME 4-row strip band
+        //    (strip Y=28..31: y=28 has 0.5 coverage, y=29..31 have 1.0 coverage — like a DesktopButton top edge + fill).
+        var buttonFill = new VectorPath();
+        buttonFill.AddRect(20f, 28.5f, 200f, 18f); // Top edge splits y=28 at 0.5; y=29..31 solid; bottom edge splits y=46 at 0.5.
+
+        SparseStripScene buttonScene = sparse.BuildScene(buttonFill, 260, 64);
+        AssertStripSceneInvariants(buttonScene);
+        Assert.True(buttonScene.Metrics.AlphaRunCount > 0);
+        Assert.True(buttonScene.Metrics.SolidRunCount > 0);
+
+        var buttonColor = new Rgba32(46, 128, 232, 255);
+        using var sparseBtnFb = new LinearFramebuffer(260, 64);
+        using var tileBtnFb = new LinearFramebuffer(260, 64);
+        sparseBtnFb.Clear(bg);
+        tileBtnFb.Clear(bg);
+
+        sparse.ExecuteScene(sparseBtnFb, buttonScene, buttonColor);
+        tile.Rasterize(tileBtnFb, buttonFill, buttonColor);
+        AssertFramebuffersClose(tileBtnFb, sparseBtnFb, maxChannelDelta: 2);
+
+        // Verify mid-span partial edge (y=28), solid neighbor in same band (y=29..31), and bottom partial edge (y=46).
+        Rgba32 midTop = sparseBtnFb.GetPixel(120, 28);
+        Rgba32 midSolid = sparseBtnFb.GetPixel(120, 29);
+        Rgba32 midBottom = sparseBtnFb.GetPixel(120, 46);
+        Assert.NotEqual(bg, midTop);
+        Assert.NotEqual(buttonColor, midTop);
+        Assert.Equal(buttonColor, midSolid);
+        Assert.Equal(buttonColor, sparseBtnFb.GetPixel(120, 30));
+        Assert.Equal(buttonColor, sparseBtnFb.GetPixel(120, 31));
+        Assert.NotEqual(bg, midBottom);
+        Assert.NotEqual(buttonColor, midBottom);
+
+        // 3. EvenOdd winding rule with partial-alpha gap across a double-wound region (27.5..28.5 is covered by outer+inner? Test half-row overlap).
+        var evenOddRect = new VectorPath();
+        evenOddRect.AddRect(16f, 12.25f, 180f, 10.5f);
+        SparseStripScene eoScene = sparse.BuildScene(evenOddRect, 220, 40, WindingRule.EvenOdd);
+        AssertStripSceneInvariants(eoScene);
+        using var sparseEoFb = new LinearFramebuffer(220, 40);
+        using var tileEoFb = new LinearFramebuffer(220, 40);
+        sparseEoFb.Clear(bg);
+        tileEoFb.Clear(bg);
+        sparse.ExecuteScene(sparseEoFb, eoScene, buttonColor);
+        tile.Rasterize(tileEoFb, evenOddRect, buttonColor, WindingRule.EvenOdd);
+        AssertFramebuffersClose(tileEoFb, sparseEoFb, maxChannelDelta: 2);
+
+        // 4. Prime height where bottom strip has rowsInStrip < 4 and a partial-alpha backdrop row.
+        var bottomEdge = new VectorPath();
+        bottomEdge.AddRect(12f, 21.5f, 150f, 10f);
+        SparseStripScene bottomScene = sparse.BuildScene(bottomEdge, 180, 23);
+        AssertStripSceneInvariants(bottomScene);
+        using var sparseBotFb = new LinearFramebuffer(180, 23);
+        using var tileBotFb = new LinearFramebuffer(180, 23);
+        sparseBotFb.Clear(bg);
+        tileBotFb.Clear(bg);
+        sparse.ExecuteScene(sparseBotFb, bottomScene, buttonColor);
+        tile.Rasterize(tileBotFb, bottomEdge, buttonColor);
+        AssertFramebuffersClose(tileBotFb, sparseBotFb, maxChannelDelta: 2);
+    }
+
     [Theory]
     [InlineData(1, 1)]
     [InlineData(3, 5)]
