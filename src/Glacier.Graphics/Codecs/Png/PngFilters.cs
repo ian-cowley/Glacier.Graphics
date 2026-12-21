@@ -3,6 +3,7 @@ namespace Glacier.Graphics.Codecs.Png;
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 /// <summary>
@@ -60,6 +61,21 @@ public static class PngFilters
                         prevBroadcast = Sse2.Shuffle(x.AsUInt32(), 0xFF).AsByte();
                     }
                 }
+                else if (bytesPerPixel == 4 && AdvSimd.IsSupported && len >= 16)
+                {
+                    var zero = Vector128<byte>.Zero;
+                    var prevBroadcast = AdvSimd.DuplicateToVector128(
+                        System.Runtime.InteropServices.MemoryMarshal.Read<uint>(currentScanline)).AsByte();
+                    for (; i <= len - 16; i += 16)
+                    {
+                        var x = Vector128.Create(currentScanline.Slice(i, 16));
+                        x = AdvSimd.Add(x, AdvSimd.ExtractVector128(zero, x, 12));
+                        x = AdvSimd.Add(x, AdvSimd.ExtractVector128(zero, x, 8));
+                        x = AdvSimd.Add(x, prevBroadcast);
+                        x.CopyTo(currentScanline.Slice(i, 16));
+                        prevBroadcast = AdvSimd.DuplicateSelectedScalarToVector128(x.AsUInt32(), 3).AsByte();
+                    }
+                }
 
                 for (; i < len; i++)
                 {
@@ -92,6 +108,16 @@ public static class PngFilters
                         var vCur = Vector256.Create(currentScanline.Slice(i, vecStep));
                         var vPrior = Vector256.Create(priorScanline.Slice(i, vecStep));
                         (vCur + vPrior).CopyTo(currentScanline.Slice(i, vecStep));
+                    }
+                }
+
+                if (AdvSimd.IsSupported && len - i >= 16)
+                {
+                    for (; i <= len - 16; i += 16)
+                    {
+                        var vCur = Vector128.Create(currentScanline.Slice(i, 16));
+                        var vPrior = Vector128.Create(priorScanline.Slice(i, 16));
+                        AdvSimd.Add(vCur, vPrior).CopyTo(currentScanline.Slice(i, 16));
                     }
                 }
 
@@ -211,6 +237,16 @@ public static class PngFilters
                     }
                 }
 
+                if (AdvSimd.IsSupported && len - i >= 16)
+                {
+                    for (; i <= len - 16; i += 16)
+                    {
+                        var vCur = Vector128.Create(currentScanline.Slice(i, 16));
+                        var vLeft = Vector128.Create(currentScanline.Slice(i - bytesPerPixel, 16));
+                        AdvSimd.Subtract(vCur, vLeft).CopyTo(outputScanline.Slice(i, 16));
+                    }
+                }
+
                 for (; i < len; i++)
                 {
                     outputScanline[i] = (byte)(currentScanline[i] - currentScanline[i - bytesPerPixel]);
@@ -249,6 +285,16 @@ public static class PngFilters
                     }
                 }
 
+                if (AdvSimd.IsSupported && len - i >= 16)
+                {
+                    for (; i <= len - 16; i += 16)
+                    {
+                        var vCur = Vector128.Create(currentScanline.Slice(i, 16));
+                        var vPrior = Vector128.Create(priorScanline.Slice(i, 16));
+                        AdvSimd.Subtract(vCur, vPrior).CopyTo(outputScanline.Slice(i, 16));
+                    }
+                }
+
                 for (; i < len; i++)
                 {
                     outputScanline[i] = (byte)(currentScanline[i] - priorScanline[i]);
@@ -278,6 +324,17 @@ public static class PngFilters
                             var vA = Vector256.Create(currentScanline.Slice(idx - bytesPerPixel, vecStep));
                             var vHalfA = (vA.AsUInt16() >>> 1).AsByte() & v7F;
                             (vCur - vHalfA).CopyTo(outputScanline.Slice(idx, vecStep));
+                        }
+                    }
+
+                    if (AdvSimd.IsSupported && len - idx >= 16)
+                    {
+                        for (; idx <= len - 16; idx += 16)
+                        {
+                            var vCur = Vector128.Create(currentScanline.Slice(idx, 16));
+                            var vA = Vector128.Create(currentScanline.Slice(idx - bytesPerPixel, 16));
+                            var vHalfA = AdvSimd.ShiftRightLogical(vA, 1);
+                            AdvSimd.Subtract(vCur, vHalfA).CopyTo(outputScanline.Slice(idx, 16));
                         }
                     }
 
@@ -313,6 +370,18 @@ public static class PngFilters
                             var vB = Vector256.Create(priorScanline.Slice(idx, vecStep));
                             var vAvg = (vA & vB) + (((vA ^ vB).AsUInt16() >>> 1).AsByte() & v7F);
                             (vCur - vAvg).CopyTo(outputScanline.Slice(idx, vecStep));
+                        }
+                    }
+
+                    if (AdvSimd.IsSupported && len - idx >= 16)
+                    {
+                        for (; idx <= len - 16; idx += 16)
+                        {
+                            var vCur = Vector128.Create(currentScanline.Slice(idx, 16));
+                            var vA = Vector128.Create(currentScanline.Slice(idx - bytesPerPixel, 16));
+                            var vB = Vector128.Create(priorScanline.Slice(idx, 16));
+                            var vAvg = AdvSimd.Add(AdvSimd.And(vA, vB), AdvSimd.ShiftRightLogical(AdvSimd.Xor(vA, vB), 1));
+                            AdvSimd.Subtract(vCur, vAvg).CopyTo(outputScanline.Slice(idx, 16));
                         }
                     }
 
@@ -367,6 +436,30 @@ public static class PngFilters
                         }
                     }
 
+                    if (AdvSimd.IsSupported && len - idx >= 16)
+                    {
+                        for (; idx <= len - 16; idx += 16)
+                        {
+                            var vCur = Vector128.Create(currentScanline.Slice(idx, 16));
+                            var vA = Vector128.Create(currentScanline.Slice(idx - bytesPerPixel, 16));
+                            var vB = Vector128.Create(priorScanline.Slice(idx, 16));
+                            var vC = Vector128.Create(priorScanline.Slice(idx - bytesPerPixel, 16));
+
+                            var aLo = AdvSimd.ZeroExtendWideningLower(vA.GetLower()).AsInt16();
+                            var aHi = AdvSimd.ZeroExtendWideningUpper(vA).AsInt16();
+                            var bLo = AdvSimd.ZeroExtendWideningLower(vB.GetLower()).AsInt16();
+                            var bHi = AdvSimd.ZeroExtendWideningUpper(vB).AsInt16();
+                            var cLo = AdvSimd.ZeroExtendWideningLower(vC.GetLower()).AsInt16();
+                            var cHi = AdvSimd.ZeroExtendWideningUpper(vC).AsInt16();
+
+                            var predLo = PaethPredict16Arm64(aLo, bLo, cLo).AsUInt16();
+                            var predHi = PaethPredict16Arm64(aHi, bHi, cHi).AsUInt16();
+
+                            var vPred = AdvSimd.ExtractNarrowingUpper(AdvSimd.ExtractNarrowingLower(predLo), predHi);
+                            AdvSimd.Subtract(vCur, vPred).CopyTo(outputScanline.Slice(idx, 16));
+                        }
+                    }
+
                     for (; idx < len; idx++)
                     {
                         byte a = currentScanline[idx - bytesPerPixel];
@@ -391,5 +484,18 @@ public static class PngFilters
         var maskA = ~Vector256.GreaterThan(pa, pb) & ~Vector256.GreaterThan(pa, pc);
         var maskB = ~Vector256.GreaterThan(pb, pc);
         return Vector256.ConditionalSelect(maskA, a, Vector256.ConditionalSelect(maskB, b, c));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<short> PaethPredict16Arm64(Vector128<short> a, Vector128<short> b, Vector128<short> c)
+    {
+        var p = AdvSimd.Subtract(AdvSimd.Add(a, b), c);
+        var pa = AdvSimd.Abs(AdvSimd.Subtract(p, a));
+        var pb = AdvSimd.Abs(AdvSimd.Subtract(p, b));
+        var pc = AdvSimd.Abs(AdvSimd.Subtract(p, c));
+
+        var maskA = AdvSimd.Not(AdvSimd.Or(AdvSimd.CompareGreaterThan(pa, pb), AdvSimd.CompareGreaterThan(pa, pc))).AsInt16();
+        var maskB = AdvSimd.Not(AdvSimd.CompareGreaterThan(pb, pc)).AsInt16();
+        return AdvSimd.BitwiseSelect(maskA, a, AdvSimd.BitwiseSelect(maskB, b, c));
     }
 }

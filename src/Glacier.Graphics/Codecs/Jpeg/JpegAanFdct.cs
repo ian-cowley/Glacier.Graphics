@@ -3,12 +3,14 @@ namespace Glacier.Graphics.Codecs.Jpeg;
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 /// <summary>
 /// Arai-Agne-Barrowes (AAN) 8-point forward DCT algorithm.
 /// SIMD-vectorized across 8 parallel lanes using Vector256&lt;float&gt; with in-register AVX 8x8 transpose,
-/// with exact scalar fallback. Matches <see cref="JpegAanIdct"/> normalization.
+/// 4-lane ARM64 NEON (AdvSimd) quadrant butterflies, and exact scalar fallback.
+/// Matches <see cref="JpegAanIdct"/> normalization.
 /// </summary>
 public static class JpegAanFdct
 {
@@ -41,7 +43,145 @@ public static class JpegAanFdct
             return;
         }
 
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            Transform8x8AdvSimd(block);
+            return;
+        }
+
         Transform8x8Scalar(block);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Transform8x8AdvSimd(Span<float> block)
+    {
+        var tl0 = Vector128.Create(block.Slice(0, 4));
+        var tr0 = Vector128.Create(block.Slice(4, 4));
+        var tl1 = Vector128.Create(block.Slice(8, 4));
+        var tr1 = Vector128.Create(block.Slice(12, 4));
+        var tl2 = Vector128.Create(block.Slice(16, 4));
+        var tr2 = Vector128.Create(block.Slice(20, 4));
+        var tl3 = Vector128.Create(block.Slice(24, 4));
+        var tr3 = Vector128.Create(block.Slice(28, 4));
+        var bl0 = Vector128.Create(block.Slice(32, 4));
+        var br0 = Vector128.Create(block.Slice(36, 4));
+        var bl1 = Vector128.Create(block.Slice(40, 4));
+        var br1 = Vector128.Create(block.Slice(44, 4));
+        var bl2 = Vector128.Create(block.Slice(48, 4));
+        var br2 = Vector128.Create(block.Slice(52, 4));
+        var bl3 = Vector128.Create(block.Slice(56, 4));
+        var br3 = Vector128.Create(block.Slice(60, 4));
+
+        // Transpose each 4x4 quadrant so rows transform across 4 parallel NEON lanes.
+        Transpose4x4AdvSimd(ref tl0, ref tl1, ref tl2, ref tl3);
+        Transpose4x4AdvSimd(ref tr0, ref tr1, ref tr2, ref tr3);
+        Transpose4x4AdvSimd(ref bl0, ref bl1, ref bl2, ref bl3);
+        Transpose4x4AdvSimd(ref br0, ref br1, ref br2, ref br3);
+
+        Fdct1DAdvSimd(ref tl0, ref tl1, ref tl2, ref tl3, ref tr0, ref tr1, ref tr2, ref tr3);
+        Fdct1DAdvSimd(ref bl0, ref bl1, ref bl2, ref bl3, ref br0, ref br1, ref br2, ref br3);
+
+        // Transpose quadrants back so columns align vertically with no further shuffle.
+        Transpose4x4AdvSimd(ref tl0, ref tl1, ref tl2, ref tl3);
+        Transpose4x4AdvSimd(ref tr0, ref tr1, ref tr2, ref tr3);
+        Transpose4x4AdvSimd(ref bl0, ref bl1, ref bl2, ref bl3);
+        Transpose4x4AdvSimd(ref br0, ref br1, ref br2, ref br3);
+
+        Fdct1DAdvSimd(ref tl0, ref tl1, ref tl2, ref tl3, ref bl0, ref bl1, ref bl2, ref bl3);
+        Fdct1DAdvSimd(ref tr0, ref tr1, ref tr2, ref tr3, ref br0, ref br1, ref br2, ref br3);
+
+        var vColLo = Vector128.Create(InvAanScales.AsSpan(0, 4));
+        var vColHi = Vector128.Create(InvAanScales.AsSpan(4, 4));
+
+        var s0 = Vector128.Create(InvAanScales[0]);
+        var s1 = Vector128.Create(InvAanScales[1]);
+        var s2 = Vector128.Create(InvAanScales[2]);
+        var s3 = Vector128.Create(InvAanScales[3]);
+        var s4 = Vector128.Create(InvAanScales[4]);
+        var s5 = Vector128.Create(InvAanScales[5]);
+        var s6 = Vector128.Create(InvAanScales[6]);
+        var s7 = Vector128.Create(InvAanScales[7]);
+
+        AdvSimd.Multiply(tl0, AdvSimd.Multiply(vColLo, s0)).CopyTo(block.Slice(0, 4));
+        AdvSimd.Multiply(tr0, AdvSimd.Multiply(vColHi, s0)).CopyTo(block.Slice(4, 4));
+        AdvSimd.Multiply(tl1, AdvSimd.Multiply(vColLo, s1)).CopyTo(block.Slice(8, 4));
+        AdvSimd.Multiply(tr1, AdvSimd.Multiply(vColHi, s1)).CopyTo(block.Slice(12, 4));
+        AdvSimd.Multiply(tl2, AdvSimd.Multiply(vColLo, s2)).CopyTo(block.Slice(16, 4));
+        AdvSimd.Multiply(tr2, AdvSimd.Multiply(vColHi, s2)).CopyTo(block.Slice(20, 4));
+        AdvSimd.Multiply(tl3, AdvSimd.Multiply(vColLo, s3)).CopyTo(block.Slice(24, 4));
+        AdvSimd.Multiply(tr3, AdvSimd.Multiply(vColHi, s3)).CopyTo(block.Slice(28, 4));
+        AdvSimd.Multiply(bl0, AdvSimd.Multiply(vColLo, s4)).CopyTo(block.Slice(32, 4));
+        AdvSimd.Multiply(br0, AdvSimd.Multiply(vColHi, s4)).CopyTo(block.Slice(36, 4));
+        AdvSimd.Multiply(bl1, AdvSimd.Multiply(vColLo, s5)).CopyTo(block.Slice(40, 4));
+        AdvSimd.Multiply(br1, AdvSimd.Multiply(vColHi, s5)).CopyTo(block.Slice(44, 4));
+        AdvSimd.Multiply(bl2, AdvSimd.Multiply(vColLo, s6)).CopyTo(block.Slice(48, 4));
+        AdvSimd.Multiply(br2, AdvSimd.Multiply(vColHi, s6)).CopyTo(block.Slice(52, 4));
+        AdvSimd.Multiply(bl3, AdvSimd.Multiply(vColLo, s7)).CopyTo(block.Slice(56, 4));
+        AdvSimd.Multiply(br3, AdvSimd.Multiply(vColHi, s7)).CopyTo(block.Slice(60, 4));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Fdct1DAdvSimd(
+        ref Vector128<float> d0, ref Vector128<float> d1, ref Vector128<float> d2, ref Vector128<float> d3,
+        ref Vector128<float> d4, ref Vector128<float> d5, ref Vector128<float> d6, ref Vector128<float> d7)
+    {
+        var vC4 = Vector128.Create(0.707106781f);
+        var vC6 = Vector128.Create(0.382683433f);
+        var vC2MinusC6 = Vector128.Create(0.541196100f);
+        var vC2PlusC6 = Vector128.Create(1.306562965f);
+
+        var tmp0 = AdvSimd.Add(d0, d7);
+        var tmp7 = AdvSimd.Subtract(d0, d7);
+        var tmp1 = AdvSimd.Add(d1, d6);
+        var tmp6 = AdvSimd.Subtract(d1, d6);
+        var tmp2 = AdvSimd.Add(d2, d5);
+        var tmp5 = AdvSimd.Subtract(d2, d5);
+        var tmp3 = AdvSimd.Add(d3, d4);
+        var tmp4 = AdvSimd.Subtract(d3, d4);
+
+        var tmp10 = AdvSimd.Add(tmp0, tmp3);
+        var tmp13 = AdvSimd.Subtract(tmp0, tmp3);
+        var tmp11 = AdvSimd.Add(tmp1, tmp2);
+        var tmp12 = AdvSimd.Subtract(tmp1, tmp2);
+
+        d0 = AdvSimd.Add(tmp10, tmp11);
+        d4 = AdvSimd.Subtract(tmp10, tmp11);
+
+        var z1 = AdvSimd.Multiply(AdvSimd.Add(tmp12, tmp13), vC4);
+        d2 = AdvSimd.Add(tmp13, z1);
+        d6 = AdvSimd.Subtract(tmp13, z1);
+
+        var o10 = AdvSimd.Add(tmp4, tmp5);
+        var o11 = AdvSimd.Add(tmp5, tmp6);
+        var o12 = AdvSimd.Add(tmp6, tmp7);
+
+        var z5 = AdvSimd.Multiply(AdvSimd.Subtract(o10, o12), vC6);
+        var z2 = AdvSimd.FusedMultiplyAdd(z5, vC2MinusC6, o10);
+        var z4 = AdvSimd.FusedMultiplyAdd(z5, vC2PlusC6, o12);
+        var z3 = AdvSimd.Multiply(o11, vC4);
+
+        var z11 = AdvSimd.Add(tmp7, z3);
+        var z13 = AdvSimd.Subtract(tmp7, z3);
+
+        d5 = AdvSimd.Add(z13, z2);
+        d3 = AdvSimd.Subtract(z13, z2);
+        d1 = AdvSimd.Add(z11, z4);
+        d7 = AdvSimd.Subtract(z11, z4);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Transpose4x4AdvSimd(
+        ref Vector128<float> r0, ref Vector128<float> r1, ref Vector128<float> r2, ref Vector128<float> r3)
+    {
+        var t0 = AdvSimd.Arm64.TransposeEven(r0, r1);
+        var t1 = AdvSimd.Arm64.TransposeOdd(r0, r1);
+        var t2 = AdvSimd.Arm64.TransposeEven(r2, r3);
+        var t3 = AdvSimd.Arm64.TransposeOdd(r2, r3);
+
+        r0 = AdvSimd.Arm64.ZipLow(t0.AsUInt64(), t2.AsUInt64()).AsSingle();
+        r1 = AdvSimd.Arm64.ZipLow(t1.AsUInt64(), t3.AsUInt64()).AsSingle();
+        r2 = AdvSimd.Arm64.ZipHigh(t0.AsUInt64(), t2.AsUInt64()).AsSingle();
+        r3 = AdvSimd.Arm64.ZipHigh(t1.AsUInt64(), t3.AsUInt64()).AsSingle();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]

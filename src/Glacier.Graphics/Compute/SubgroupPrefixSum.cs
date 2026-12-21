@@ -6,6 +6,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 /// <summary>
@@ -85,6 +86,41 @@ public static class SubgroupPrefixSum
                 return;
             }
 
+            // Fast SIMD Hillis-Steele path for subgroup sizes >= 4 on ARM64 NEON hardware.
+            if (AdvSimd.IsSupported && subgroupSize >= 4 && len >= 4)
+            {
+                int pos = 0;
+                int mask = subgroupSize - 1;
+                int subGroups = len / subgroupSize;
+                ref uint rSrc = ref MemoryMarshal.GetReference(src);
+                ref uint rDst = ref MemoryMarshal.GetReference(dst);
+                for (int sg = 0; sg < subGroups; sg++)
+                {
+                    uint carry = 0;
+                    int sgEnd = pos + subgroupSize;
+                    for (int i = pos; i < sgEnd; i += 4)
+                    {
+                        Vector128<uint> v = Vector128.LoadUnsafe(ref rSrc, (nuint)i);
+                        Vector128<uint> inc = InclusiveScan4AdvSimd(v);
+                        Vector128<uint> exc = AdvSimd.Subtract(inc, v);
+                        Vector128<uint> shifted = AdvSimd.Add(exc, Vector128.Create(carry));
+                        shifted.StoreUnsafe(ref rDst, (nuint)i);
+                        carry = unchecked(carry + inc.GetElement(3));
+                    }
+                    pos = sgEnd;
+                }
+
+                uint tailSum = 0;
+                for (int i = pos; i < len; i++)
+                {
+                    if ((i & mask) == 0) tailSum = 0;
+                    uint v = src[i];
+                    dst[i] = tailSum;
+                    tailSum = unchecked(tailSum + v);
+                }
+                return;
+            }
+
             ScalarSubgroupExclusiveAddCore(src, dst, subgroupSize);
         }
         finally
@@ -134,6 +170,38 @@ public static class SubgroupPrefixSum
                         Vector256<int> shifted = Avx2.Add(inc, Vector256.Create(unchecked((int)carry)));
                         shifted.StoreUnsafe(ref Unsafe.As<uint, int>(ref MemoryMarshal.GetReference(dst)), (nuint)i);
                         carry = unchecked(carry + (uint)inc.GetElement(7));
+                    }
+                    pos = sgEnd;
+                }
+
+                uint tailSum = 0;
+                for (int i = pos; i < len; i++)
+                {
+                    if ((i & mask) == 0) tailSum = 0;
+                    tailSum = unchecked(tailSum + src[i]);
+                    dst[i] = tailSum;
+                }
+                return;
+            }
+
+            if (AdvSimd.IsSupported && subgroupSize >= 4 && len >= 4)
+            {
+                int pos = 0;
+                int mask = subgroupSize - 1;
+                int subGroups = len / subgroupSize;
+                ref uint rSrc = ref MemoryMarshal.GetReference(src);
+                ref uint rDst = ref MemoryMarshal.GetReference(dst);
+                for (int sg = 0; sg < subGroups; sg++)
+                {
+                    uint carry = 0;
+                    int sgEnd = pos + subgroupSize;
+                    for (int i = pos; i < sgEnd; i += 4)
+                    {
+                        Vector128<uint> v = Vector128.LoadUnsafe(ref rSrc, (nuint)i);
+                        Vector128<uint> inc = InclusiveScan4AdvSimd(v);
+                        Vector128<uint> shifted = AdvSimd.Add(inc, Vector128.Create(carry));
+                        shifted.StoreUnsafe(ref rDst, (nuint)i);
+                        carry = unchecked(carry + inc.GetElement(3));
                     }
                     pos = sgEnd;
                 }
@@ -409,6 +477,20 @@ public static class SubgroupPrefixSum
         Vector256<int> zero = Vector256<int>.Zero;
         Vector256<int> addHigh = Avx2.Blend(zero, bcast, 0xF0);
         return Avx2.Add(x, addHigh);
+    }
+
+    /// <summary>
+    /// In-register ARM64 NEON Hillis-Steele inclusive prefix sum across 4 lanes (2 ext/add stages).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> InclusiveScan4AdvSimd(Vector128<uint> x)
+    {
+        var zero = Vector128<byte>.Zero;
+        var s1 = AdvSimd.ExtractVector128(zero, x.AsByte(), 12).AsUInt32();
+        x = AdvSimd.Add(x, s1);
+
+        var s2 = AdvSimd.ExtractVector128(zero, x.AsByte(), 8).AsUInt32();
+        return AdvSimd.Add(x, s2);
     }
 }
 
