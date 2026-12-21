@@ -2,6 +2,12 @@
 
 All notable changes to `Glacier.Graphics` are documented here.
 
+## v2.1.0 (2026-12-21)
+
+- Added ARM64 NEON (`AdvSimd`) SIMD hot paths in `JpegAanFdct` (`Transform8x8AdvSimd`, `Fdct1DAdvSimd`), `JpegAanIdct` (`Transform8x8AdvSimd`, `Idct1DAdvSimd`), `PngFilters` (`PaethPredict16Arm64`), and `SubgroupPrefixSum` (`InclusiveScan4AdvSimd`), with Apple M6 parity tests (`Arm64NeonParityTests.cs`).
+- Added `/System/Library/Fonts/Supplemental/Arial.ttf` ahead of `Helvetica.ttc` in the macOS font fallback list in `Font.cs`.
+- Apple M6 NEON benchmarks (`.NET 10.0.16`, `macOS 27.3.0`): `jpeg_aan_fdct_8x8` (`16,384` blocks) at `0.2253 ms` median (`72.72 M blocks/s`), `jpeg_aan_idct_8x8` at `0.2401 ms` (`68.24 M blocks/s`), `png_apply_paeth` (`1920x1080` RGBA) at `1.0406 ms` (`7.971 GB/s`), `png_reconstruct_up` at `0.2335 ms` (`35.52 GB/s`), and `subgroup_exclusive_add_32` (`4 MiB` uint32) at `0.1053 ms` (`39.83 GB/s`, `3.56x` vs scalar).
+
 ## v2.0.0 (2026-12-15)
 
 - **Full RFC 2083 PNG Codec (`PngDecoder`, `PngEncoder`, `PngEncodeOptions`)**: Added support for color types `0` (Grayscale), `2` (RGB), `3` (Indexed `PLTE` + `tRNS`), `4` (Grayscale+Alpha), and `6` (RGBA), bit depths `1, 2, 4, 8, 16`, `tRNS` key/palette transparency, Adam7 interlacing (encode & decode), adaptive minimum-SAD row filtering, and `ReadOnlyMemory<byte>` / `Stream` / `ReadOnlySpan2D<Rgba32>` overloads.
