@@ -35,9 +35,10 @@ public sealed class Font
                 "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
                 "/usr/share/fonts/opentype/cantarell/Cantarell-Regular.otf",
                 // macOS
-                "/System/Library/Fonts/Helvetica.ttc",
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
                 "/System/Library/Fonts/Arial.ttf",
                 "/Library/Fonts/Arial.ttf",
+                "/System/Library/Fonts/Helvetica.ttc",
             ];
 
             foreach (string path in candidates)
