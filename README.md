@@ -9,9 +9,9 @@
 [![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
 [![Glacier Ecosystem](https://img.shields.io/badge/Glacier-Ecosystem-0891b2.svg)](https://github.com/ian-cowley/Glacier.Ecosystem)
 
-`Glacier.Graphics` gives .NET developers 2D vector path rendering, anti-aliased software rasterization, a tile-compute GPU rasterizer bridge, OpenType text shaping, PNG/JPEG/lossless WebP codecs, and vector SVG & PDF 1.7 export in one pure managed C# assembly.
+`Glacier.Graphics` (`v2.1.0`) gives .NET developers 2D vector path rendering, anti-aliased software rasterization, a tile-compute GPU rasterizer bridge, OpenType text shaping, PNG/JPEG/lossless WebP codecs, and vector SVG & PDF 1.7 export in one pure managed C# assembly.
 
-Instead of bundling native shared libraries (`libSkiaSharp`, FreeType, `libpng`, `libjpeg-turbo`, `libwebp`) or paying P/Invoke overhead on every draw call, your application links one Native AOT-compatible assembly with zero external dependencies and AVX-512/AVX2 curve and pixel kernels.
+Instead of bundling native shared libraries (`libSkiaSharp`, FreeType, `libpng`, `libjpeg-turbo`, `libwebp`) or paying P/Invoke overhead on every draw call, your application links one Native AOT-compatible assembly with zero external dependencies and AVX-512, AVX2, and ARM64 NEON (`AdvSimd`) curve, scan, DCT, and pixel kernels.
 
 ![Glacier.Graphics Architecture](assets/architecture.jpg)
 
@@ -91,12 +91,20 @@ Measured in Release on Windows 11 (`.NET 10.0.15`, `AMD Ryzen AI 9 HX 370`):
 | Lossless WebP (`VP8L`) encode / decode (`512x512`) | `7.93 ms` / `5.33 ms` | `187.5 FPS` decode |
 | `PdfDocument` (`10`-page vector + text) / `SvgGraphicsCanvas` (`800x600`) | `0.100 ms` / `0.021 ms` | `9,971.0` docs/sec / `460 bytes` |
 
+Measured in Release on Apple M6 (`macOS 27.3.0`, `.NET 10.0.16` `Arm64`, `AdvSimd` medians):
+
+| ARM64 NEON Kernel | Shape / Scope | Median Latency | Throughput |
+| :--- | :--- | ---: | :--- |
+| `JpegAanFdct` / `JpegAanIdct` (`8x8`) | `16,384` blocks | `0.2282 ms` / `0.2452 ms` | **71.80 / 66.81 M blocks/s** |
+| `PngFilters` Up reconstruct / Paeth apply | `1920x1080` RGBA | `0.2424 ms` / `1.0894 ms` | **34.22 GB/s** / **7.614 GB/s** |
+| `SubgroupPrefixSum` (`subgroup_exclusive_add_32`) | `4 MiB` `uint32` | `0.1096 ms` | **38.25 GB/s** (`3.50x` vs scalar) |
+
 ## Go Deeper
 
 - [Tutorial 01: Getting Started](docs/tutorials/01_getting_started.md) — create your first vector scene and export PNG, JPEG, WebP, SVG, and PDF outputs
 - [User Manual](docs/manual.md) — canvases, `VectorPath`, rasterizers, tile-compute GPU bridge, PNG/JPEG/WebP codecs, OpenType shaping, SVG, and PDF generation
 - [Architecture](docs/architecture.md) — internal pipelines, SIMD vectorization, command buffers, SPIR-V/WGSL compute shaders, and PDF/SVG serialization
-- [Benchmarks](docs/benchmarks.md), [v2.0.0 Upgrade Plan](docs/V2_UPGRADE_PLAN.md), and [Changelog](CHANGELOG.md) — BenchmarkDotNet reproduction and release history (`v1.0.0`–`v2.0.0`)
+- [Benchmarks](docs/benchmarks.md), [v2.0.0 Upgrade Plan](docs/V2_UPGRADE_PLAN.md), and [Changelog](CHANGELOG.md) — BenchmarkDotNet reproduction and release history (`v1.0.0`–`v2.1.0`)
 
 ## Part of the Glacier Ecosystem
 
