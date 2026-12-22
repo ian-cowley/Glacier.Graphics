@@ -1,17 +1,16 @@
-# Glacier.Graphics Benchmarks
+# Glacier.Graphics Benchmarks (`v2.1.0`)
 
-All benchmarks below were executed in Release configuration on this machine with the direct harness in `benchmarks/Glacier.Graphics.Benchmarks`.
+All benchmarks below were executed in Release configuration on physical hardware with the direct harness in `benchmarks/Glacier.Graphics.Benchmarks` and the Apple Silicon M6 Release suite.
 
-## Test Environment
+## Test Environments
 
-| Component | Specification |
-| :--- | :--- |
-| CPU | AMD Ryzen AI 9 HX 370 (12C/24T Zen 5, AVX-512) |
-| Discrete GPU | NVIDIA GeForce RTX 4060 Laptop GPU (8 GB GDDR6, `sm_89`) |
-| Integrated GPU | AMD Radeon 890M Graphics (16 CUs, RDNA 3.5 `gfx1150`) |
-| Memory | 31 GB |
-| Operating System | Windows 11 (`10.0.26300.0`) |
-| .NET Runtime | .NET 10.0.15 (`.NET SDK 11.0.100`, Release x64) |
+| Component | Workstation 1 (Windows 11 x64) | Workstation 2 (Apple Silicon M6) |
+| :--- | :--- | :--- |
+| CPU / SoC | AMD Ryzen AI 9 HX 370 (12C/24T Zen 5, AVX-512) | Apple M6 (12C: 2 Super + 4P + 6E, `AdvSimd`) |
+| Discrete / SoC GPU | NVIDIA RTX 4060 Laptop (`sm_89`) + Radeon 890M (`gfx1150`) | Apple M6 (`MTLGPUFamilyApple11`) |
+| Memory | 31 GB | `32 GiB` Unified Memory |
+| Operating System | Windows 11 (`10.0.26300.0`) | `macOS 27.3.0` (`Arm64`) |
+| .NET Runtime | .NET 10.0.15 (`.NET SDK 11.0.100`, Release x64) | .NET 10.0.16 (Release `Arm64`, `AdvSimd=True`) |
 
 ## Reproducing Locally
 
@@ -75,6 +74,18 @@ dotnet run --project benchmarks/Glacier.Graphics.Benchmarks/Glacier.Graphics.Ben
 | `PdfDocument` (`10`-page A4 vector fill + text) | `0.100 ms/doc` | `9,971.0 docs/sec` | `5.18 KB` |
 | `TinyPdfCreate.Markdown` (headings, list, inline styles) | `0.103 ms/doc` | `9,746.1 docs/sec` | `2.52 KB` |
 | `SvgGraphicsCanvas` (`800x600` clear, fill, text) | `0.021 ms/doc` | `~47,600 docs/sec` | `460 bytes` |
+
+### 7. Apple Silicon M6 ARM64 NEON Kernels (`AdvSimd`, `v2.1.0`)
+
+Measured in `Release` on Apple M6 (`macOS 27.3.0`, `.NET 10.0.16` `Arm64`):
+
+| Benchmark | Shape | Warmup/Iters | Median (ms) | Mean (ms) | p95 (ms) | Throughput | vs Scalar |
+| :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: |
+| `jpeg_aan_fdct_8x8` | `16384 blocks` | `5/40` | `0.2282` | `0.2280` | `0.2374` | **71.80 M blocks/s** | — |
+| `jpeg_aan_idct_8x8` | `16384 blocks` | `5/40` | `0.2452` | `0.2429` | `0.2462` | **66.81 M blocks/s** | — |
+| `png_reconstruct_up` | `1920x1080 RGBA` | `5/30` | `0.2424` | `0.2431` | `0.2643` | **34.22 GB/s** | — |
+| `png_apply_paeth` | `1920x1080 RGBA` | `5/30` | `1.0894` | `1.0885` | `1.1175` | **7.614 GB/s** | — |
+| `subgroup_exclusive_add_32` | `4 MiB uint32` | `5/40` | `0.1096` | `0.1103` | `0.1228` | **38.25 GB/s** | `3.50x` |
 
 ### Credits
 
